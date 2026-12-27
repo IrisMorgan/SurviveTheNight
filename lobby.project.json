@@ -1,0 +1,14 @@
+{
+  "name": "SurviveTheNight_Lobby",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$path": "src/lobby/ServerScriptService"
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "$path": "src/lobby/StarterPlayer/StarterPlayerScripts"
+      }
+    }
+  }
+}

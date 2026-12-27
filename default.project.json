@@ -1,0 +1,17 @@
+{
+  "name": "SurviveTheNight_Forest",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$path": "src/forest/ServerScriptService"
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "$path": "src/forest/StarterPlayer/StarterPlayerScripts"
+      },
+      "StarterCharacterScripts": {
+        "$path": "src/forest/StarterPlayer/StarterCharacterScripts"
+      }
+    }
+  }
+}
