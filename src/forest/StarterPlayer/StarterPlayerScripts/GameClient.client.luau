@@ -36,6 +36,7 @@ local mouse = player:GetMouse()
 local remotes = ReplicatedStorage:WaitForChild("GameRemotes")
 local craftEvent = remotes:WaitForChild("Craft")
 local shootEvent = remotes:WaitForChild("Shoot")
+local reloadGunEvent = remotes:WaitForChild("ReloadGun")
 local eatBerryEvent = remotes:WaitForChild("EatBerry")
 local noticeEvent = remotes:WaitForChild("Notice")
 local endingEvent = remotes:WaitForChild("ShowEnding")
@@ -46,11 +47,14 @@ local openCraftingEvent = remotes:WaitForChild("OpenCrafting")
 local useMedicineEvent = remotes:WaitForChild("UseMedicine")
 local dropItemEvent = remotes:WaitForChild("DropItem")
 local resourceHitEffectEvent = remotes:WaitForChild("ResourceHitEffect")
+local zombieDamageEffectEvent = remotes:WaitForChild("ZombieDamageEffect")
+local adminCommandEvent = remotes:WaitForChild("AdminCommand")
 
 local recipeFolder = ReplicatedStorage:WaitForChild("Recipes")
 local dayNumber = ReplicatedStorage:WaitForChild("DayNumber")
 local nightNumber = ReplicatedStorage:WaitForChild("NightNumber")
 local phase = ReplicatedStorage:WaitForChild("Phase")
+local weatherValue = ReplicatedStorage:FindFirstChild("Weather")
 local zombieFolder = workspace:WaitForChild("Zombies")
 
 local COLORS = {
@@ -103,6 +107,140 @@ local function makeLabel(props, parent)
 end
 
 local gui = make("ScreenGui", { Name = "GameGui", ResetOnSpawn = false, IgnoreGuiInset = true }, player:WaitForChild("PlayerGui"))
+
+-- ===== Full-Screen Match Loading Overlay (matches Lobby Teleport fade — pauses gameplay until map + players load!) =====
+do
+	local loadGui = make("ScreenGui", {
+		Name = "ForestLoadingGui",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 100,
+	}, player:WaitForChild("PlayerGui"))
+
+	local loadOverlay = make("Frame", {
+		Name = "LoadingOverlay",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0,
+		Visible = true,
+		ZIndex = 95,
+	}, loadGui)
+
+	local loadTitle = make("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 70),
+		Position = UDim2.new(0, 0, 0.45, -35),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.FredokaOne,
+		TextSize = 48,
+		TextColor3 = Color3.new(1, 1, 1),
+		Text = "Loading.",
+		ZIndex = 96,
+	}, loadOverlay)
+
+	local loadSub = make("TextLabel", {
+		Size = UDim2.new(1, -40, 0, 28),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.45, 42),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.FredokaOne,
+		TextSize = 18,
+		TextColor3 = Color3.fromRGB(186, 194, 210),
+		Text = "Generating forest terrain...",
+		ZIndex = 96,
+	}, loadOverlay)
+
+	local loadBarBg = make("Frame", {
+		Size = UDim2.fromOffset(300, 10),
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.45, 78),
+		BackgroundColor3 = Color3.fromRGB(30, 34, 44),
+		BorderSizePixel = 0,
+		ZIndex = 96,
+	}, loadOverlay)
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, loadBarBg)
+	local loadBarFill = make("Frame", {
+		Size = UDim2.fromScale(0.08, 1),
+		BackgroundColor3 = Color3.fromRGB(134, 92, 232),
+		BorderSizePixel = 0,
+		ZIndex = 97,
+	}, loadBarBg)
+	make("UICorner", { CornerRadius = UDim.new(1, 0) }, loadBarFill)
+
+	local loadingActive = true
+	local function dismissLoadingScreen()
+		if not loadingActive then
+			return
+		end
+		loadingActive = false
+		loadTitle.Text = "Loading..."
+		loadSub.Text = "Starting match..."
+		TweenService:Create(loadBarFill, TweenInfo.new(0.25), { Size = UDim2.fromScale(1, 1) }):Play()
+		task.delay(0.22, function()
+			TweenService:Create(loadOverlay, TweenInfo.new(0.65), { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(loadTitle, TweenInfo.new(0.45), { TextTransparency = 1 }):Play()
+			TweenService:Create(loadSub, TweenInfo.new(0.45), { TextTransparency = 1 }):Play()
+			TweenService:Create(loadBarBg, TweenInfo.new(0.45), { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(loadBarFill, TweenInfo.new(0.45), { BackgroundTransparency = 1 }):Play()
+			task.delay(0.7, function()
+				if loadGui and loadGui.Parent then
+					loadGui:Destroy()
+				end
+			end)
+		end)
+	end
+
+	task.spawn(function()
+		local frames = { "Loading.", "Loading..", "Loading..." }
+		local idx = 1
+		while loadingActive do
+			loadTitle.Text = frames[idx]
+			idx = (idx % #frames) + 1
+			task.wait(0.45)
+		end
+	end)
+
+	task.spawn(function()
+		local statusVal = ReplicatedStorage:WaitForChild("LoadingStatus", 12)
+		if statusVal and statusVal:IsA("StringValue") then
+			loadSub.Text = statusVal.Value
+			statusVal.Changed:Connect(function(v)
+				if loadingActive then
+					loadSub.Text = v
+				end
+			end)
+		end
+	end)
+
+	task.spawn(function()
+		local progVal = ReplicatedStorage:WaitForChild("LoadingProgress", 12)
+		if progVal and progVal:IsA("NumberValue") then
+			local function syncP()
+				if loadingActive then
+					TweenService:Create(loadBarFill, TweenInfo.new(0.25), { Size = UDim2.fromScale(math.clamp(progVal.Value, 0.05, 1), 1) }):Play()
+				end
+			end
+			syncP()
+			progVal.Changed:Connect(syncP)
+		end
+	end)
+
+	task.spawn(function()
+		local readyVal = ReplicatedStorage:WaitForChild("GameReady", 45)
+		if readyVal and readyVal:IsA("BoolValue") then
+			if readyVal.Value then
+				dismissLoadingScreen()
+			else
+				readyVal.Changed:Connect(function(val)
+					if val then
+						dismissLoadingScreen()
+					end
+				end)
+			end
+		else
+			dismissLoadingScreen()
+		end
+	end)
+end
 
 -- Responsive UIScale helper (auto-scales cleanly for Mobile & Desktop!)
 local scaledObjects = {}
@@ -269,18 +407,62 @@ local hintsButton = make("TextButton", {
 make("UICorner", { CornerRadius = UDim.new(0, 8) }, hintsButton)
 addStroke(hintsButton, Color3.new(0, 0, 0), 2.5)
 
+local function getCurrentWeather()
+	if not weatherValue then
+		weatherValue = ReplicatedStorage:FindFirstChild("Weather")
+	end
+	return (weatherValue and weatherValue.Value ~= "") and weatherValue.Value or "Sunny"
+end
+
+local function updateWeatherMistRates()
+	local w = getCurrentWeather()
+	local p = phase.Value
+	local mult = 1.0
+	if p == "Day" then
+		if w == "Sunny" then
+			mult = 0.0
+		elseif w == "Overcast" then
+			mult = 0.32
+		elseif w == "Rainy" then
+			mult = 0.48
+		elseif w == "Foggy" then
+			mult = 1.45
+		end
+	elseif p == "Dusk" then
+		mult = (w == "Sunny") and 0.45 or ((w == "Foggy") and 1.35 or 0.85)
+	else
+		mult = (w == "Sunny") and 0.65 or 1.15
+	end
+	for _, em in ipairs(CollectionService:GetTagged("WeatherMist")) do
+		if em:IsA("ParticleEmitter") then
+			local baseRate = em:GetAttribute("BaseRate") or 3.5
+			em.Rate = baseRate * mult
+		end
+	end
+end
+
 local function updateDayAndPhase()
 	local p = phase.Value
+	local w = getCurrentWeather()
 	if p == "Night" then
-		dayLabel.Text = ("Night %d  -  SURVIVE"):format(math.max(1, nightNumber.Value))
+		dayLabel.Text = ("Night %d"):format(math.max(1, nightNumber.Value))
 		dayLabel.TextColor3 = Color3.fromRGB(238, 72, 76)
 	elseif p == "Dusk" then
-		dayLabel.Text = ("Day %d  -  DUSK"):format(math.max(1, dayNumber.Value))
+		dayLabel.Text = ("Day %d"):format(math.max(1, dayNumber.Value))
 		dayLabel.TextColor3 = COLORS.amber
 	else
-		dayLabel.Text = ("Day %d  -  DAY"):format(math.max(1, dayNumber.Value))
-		dayLabel.TextColor3 = COLORS.text
+		dayLabel.Text = ("Day %d"):format(math.max(1, dayNumber.Value))
+		if w == "Rainy" then
+			dayLabel.TextColor3 = Color3.fromRGB(168, 212, 255)
+		elseif w == "Foggy" then
+			dayLabel.TextColor3 = Color3.fromRGB(218, 228, 230)
+		elseif w == "Overcast" then
+			dayLabel.TextColor3 = Color3.fromRGB(196, 206, 218)
+		else
+			dayLabel.TextColor3 = Color3.fromRGB(255, 248, 224)
+		end
 	end
+	updateWeatherMistRates()
 end
 
 local function updateClassBadge()
@@ -301,6 +483,17 @@ end
 dayNumber.Changed:Connect(updateDayAndPhase)
 nightNumber.Changed:Connect(updateDayAndPhase)
 phase.Changed:Connect(updateDayAndPhase)
+task.spawn(function()
+	local wv = weatherValue or ReplicatedStorage:WaitForChild("Weather", 15)
+	if wv then
+		weatherValue = wv
+		wv.Changed:Connect(updateDayAndPhase)
+		updateDayAndPhase()
+	end
+end)
+CollectionService:GetInstanceAddedSignal("WeatherMist"):Connect(function()
+	updateWeatherMistRates()
+end)
 for _, attr in ipairs({ "EquippedClass", "ClassDisplayName", "ClassLevel", "ClassQuestProgress", "ClassQuestTarget" }) do
 	player:GetAttributeChangedSignal(attr):Connect(updateClassBadge)
 end
@@ -674,7 +867,7 @@ local noticeLabel = makeLabel({
 }, gui)
 
 local noticeCount = 0
-noticeEvent.OnClientEvent:Connect(function(text)
+local function showNotice(text)
 	noticeCount += 1
 	local myCount = noticeCount
 	noticeLabel.Text = text
@@ -683,7 +876,8 @@ noticeEvent.OnClientEvent:Connect(function(text)
 			noticeLabel.Text = ""
 		end
 	end)
-end)
+end
+noticeEvent.OnClientEvent:Connect(showNotice)
 
 -- ===== Tiered Crafting Panel (Hand Crafting vs Crafting Table) =====
 local craftPanel = make("Frame", {
@@ -1081,6 +1275,12 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		toggleHints()
 	elseif input.KeyCode == Enum.KeyCode.Backspace then
 		dropItemEvent:FireServer()
+	elseif input.KeyCode == Enum.KeyCode.R then
+		local char = player.Character
+		local held = char and char:FindFirstChildOfClass("Tool")
+		if held and held:GetAttribute("Kind") == "gun" and not char:GetAttribute("Downed") then
+			reloadGunEvent:FireServer()
+		end
 	end
 end)
 
@@ -1146,7 +1346,7 @@ local function classifyWeaponStyle(kind, wid)
 		return "food"
 	elseif kind == "medicine" then
 		return (wid == "Medkit") and "medkit" or "bandage"
-	elseif kind == "material" then
+	elseif kind == "material" or kind == "ammo" then
 		return "material"
 	elseif kind == "melee" then
 		if wid == "Spear" or wid == "StoneSpear" then
@@ -1325,6 +1525,196 @@ end
 
 resourceHitEffectEvent.OnClientEvent:Connect(spawnResourceHitPopup)
 
+-- ===== Floating 3D Red Zombie Damage Popups ("-50" body shot, bigger CRIT starburst + "-88" headshot!) =====
+local function spawnZombieDamagePopup(hitPos, dealt, isCrit)
+	if typeof(hitPos) ~= "Vector3" then
+		return
+	end
+	local char = player.Character
+	local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+	if myRoot and (myRoot.Position - hitPos).Magnitude > 180 then
+		return
+	end
+
+	local anchor = Instance.new("Part")
+	anchor.Name = "ZombieDmgPopAnchor"
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.CanQuery = false
+	anchor.CanTouch = false
+	anchor.Transparency = 1
+	anchor.Size = Vector3.new(0.12, 0.12, 0.12)
+	anchor.CFrame = CFrame.new(hitPos)
+	anchor.Parent = workspace
+
+	-- Crisp crimson hit sparks right at the impact point
+	local sparks = Instance.new("ParticleEmitter")
+	sparks.Color = isCrit
+		and ColorSequence.new(Color3.fromRGB(255, 224, 72), Color3.fromRGB(220, 28, 36))
+		or ColorSequence.new(Color3.fromRGB(215, 28, 36), Color3.fromRGB(110, 12, 18))
+	sparks.Size = NumberSequence.new(isCrit and 0.28 or 0.18, 0.05)
+	sparks.Transparency = NumberSequence.new(0.05, 1)
+	sparks.Lifetime = NumberRange.new(0.22, 0.44)
+	sparks.Speed = NumberRange.new(isCrit and 7 or 4, isCrit and 13 or 8)
+	sparks.SpreadAngle = Vector2.new(85, 85)
+	sparks.Acceleration = Vector3.new(0, -24, 0)
+	sparks.Rate = 0
+	sparks.Parent = anchor
+	sparks:Emit(isCrit and 10 or 5)
+
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "ZombieDmgGui"
+	bb.Size = isCrit and UDim2.fromOffset(190, 58) or UDim2.fromOffset(130, 46)
+	bb.AlwaysOnTop = true
+	bb.MaxDistance = 160
+	bb.StudsOffsetWorldSpace = Vector3.zero
+	bb.Parent = anchor
+
+	local amt = math.max(1, math.floor(tonumber(dealt) or 1))
+	local holder = make("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundTransparency = 1,
+		ZIndex = 10,
+	}, bb)
+	local sc = make("UIScale", { Scale = 0.30 }, holder)
+
+	local extraVisuals = {}
+	local lbl
+	if isCrit then
+		make("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			VerticalAlignment = Enum.VerticalAlignment.Center,
+			Padding = UDim.new(0, 5),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, holder)
+
+		-- Drawn 8-point Golden-Red Critical Starburst badge right in front of the number!
+		local critIcon = make("Frame", {
+			Name = "CritBurst",
+			Size = UDim2.fromOffset(26, 26),
+			BackgroundTransparency = 1,
+			LayoutOrder = 1,
+			ZIndex = 11,
+		}, holder)
+		local starA = make("Frame", {
+			Size = UDim2.fromOffset(18, 18),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Rotation = 0,
+			BackgroundColor3 = Color3.fromRGB(255, 206, 42),
+			BorderSizePixel = 0,
+			ZIndex = 11,
+		}, critIcon)
+		local stA = addStroke(starA, Color3.fromRGB(165, 16, 22), 2.2)
+		local starB = make("Frame", {
+			Size = UDim2.fromOffset(18, 18),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Rotation = 45,
+			BackgroundColor3 = Color3.fromRGB(255, 206, 42),
+			BorderSizePixel = 0,
+			ZIndex = 11,
+		}, critIcon)
+		local stB = addStroke(starB, Color3.fromRGB(165, 16, 22), 2.2)
+		local core = make("Frame", {
+			Size = UDim2.fromOffset(10, 10),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Rotation = 45,
+			BackgroundColor3 = Color3.fromRGB(255, 248, 186),
+			BorderSizePixel = 0,
+			ZIndex = 12,
+		}, critIcon)
+		table.insert(extraVisuals, { frame = starA, stroke = stA })
+		table.insert(extraVisuals, { frame = starB, stroke = stB })
+		table.insert(extraVisuals, { frame = core })
+
+		lbl = make("TextLabel", {
+			Size = UDim2.fromOffset(0, 44),
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundTransparency = 1,
+			Font = Enum.Font.FredokaOne,
+			Text = ("-%d"):format(amt),
+			TextSize = 36,
+			TextColor3 = Color3.fromRGB(255, 36, 44),
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Center,
+			LayoutOrder = 2,
+			ZIndex = 12,
+		}, holder)
+	else
+		lbl = make("TextLabel", {
+			Size = UDim2.fromScale(1, 1),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Font = Enum.Font.FredokaOne,
+			Text = ("-%d"):format(amt),
+			TextSize = 25,
+			TextColor3 = Color3.fromRGB(238, 46, 52),
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextYAlignment = Enum.TextYAlignment.Center,
+			ZIndex = 12,
+		}, holder)
+	end
+	local st = addTextStroke(lbl, isCrit and Color3.fromRGB(48, 4, 8) or Color3.fromRGB(28, 4, 6), isCrit and 3.6 or 3.0)
+
+	local cam = workspace.CurrentCamera
+	local rightVec = cam and Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z) or Vector3.new(1, 0, 0)
+	rightVec = (rightVec.Magnitude >= 0.05) and rightVec.Unit or Vector3.new(1, 0, 0)
+	local forwardVec = cam and Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z) or Vector3.new(0, 0, -1)
+	forwardVec = (forwardVec.Magnitude >= 0.05) and forwardVec.Unit or Vector3.new(0, 0, -1)
+
+	local mode = math.random(1, 6)
+	local vx, vy
+	if mode == 1 then
+		vx = -(3.8 + math.random() * 3.6)
+		vy = 4.2 + math.random() * 3.4
+	elseif mode == 2 then
+		vx = (3.8 + math.random() * 3.6)
+		vy = 4.2 + math.random() * 3.4
+	elseif mode == 3 then
+		vx = -(4.0 + math.random() * 3.2)
+		vy = -(1.2 + math.random() * 2.6)
+	elseif mode == 4 then
+		vx = (4.0 + math.random() * 3.2)
+		vy = -(1.2 + math.random() * 2.6)
+	elseif mode == 5 then
+		vx = (math.random() - 0.5) * 3.6
+		vy = 5.8 + math.random() * 3.0
+	else
+		vx = (math.random() - 0.5) * 3.6
+		vy = -(2.0 + math.random() * 2.4)
+	end
+	local vz = -1.0 - math.random() * 1.4
+	local initVel = rightVec * vx + Vector3.new(0, vy, 0) + forwardVec * vz
+	local rotSign = (vx >= 0) and 1 or -1
+
+	table.insert(activeWorldPops, {
+		anchor = anchor,
+		bb = bb,
+		rotTarget = holder,
+		label = lbl,
+		stroke = st,
+		scale = sc,
+		extraVisuals = extraVisuals,
+		peakScale = isCrit and 1.44 or 1.24,
+		baseScale = isCrit and 1.12 or 1.0,
+		born = os.clock(),
+		duration = isCrit and 0.94 or 0.78,
+		offset = Vector3.new((math.random() - 0.5) * 0.35, 0.25 + math.random() * 0.35, 0),
+		vel = initVel,
+		gravity = (vy >= 0) and -11.5 or -4.2,
+		rotStart = -rotSign * math.random(5, 13),
+		rotEnd = rotSign * math.random(18, 40),
+	})
+end
+
+zombieDamageEffectEvent.OnClientEvent:Connect(spawnZombieDamagePopup)
+
 local useProgressBg = make("Frame", {
 	Name = "UseProgressBar",
 	Size = UDim2.fromOffset(264, 30),
@@ -1432,14 +1822,19 @@ local function formatToolStatus(tool)
 		local pct = math.clamp(math.ceil((bat / maxBat) * 100), 0, 100)
 		return ("%s  |  Battery: %d:%02d (%d%%)"):format(isOn and "ON" or "OFF", mins, secs, pct)
 	elseif kind == "gun" then
-		local ammo = tool:GetAttribute("Ammo") or 0
+		local loaded = tool:GetAttribute("Ammo") or 0
+		local reserve = player:GetAttribute("ReserveAmmo") or 0
+		local ammoStr = ("%d/%d"):format(loaded, reserve)
 		if dur and maxDur then
-			return ("Ammo: %d  |  HP: %d/%d"):format(ammo, dur, maxDur)
+			return ("%s  |  HP: %d/%d"):format(ammoStr, dur, maxDur)
 		end
-		return ("Ammo: %d"):format(ammo)
+		return ammoStr
+	elseif kind == "ammo" then
+		local qty = tool:GetAttribute("Quantity") or 0
+		return ("x%d  |  Gun Ammo (Reserve)"):format(qty)
 	elseif kind == "build" then
 		local hp = tool:GetAttribute("StructureHP") or 120
-		return ("Build HP: %d"):format(hp)
+		return ("Build HP: %d  |  Click/Tap to Place"):format(hp)
 	elseif kind == "food" then
 		local qty = tool:GetAttribute("Quantity") or 1
 		local restore = tool:GetAttribute("HungerRestore") or 25
@@ -1453,13 +1848,17 @@ local function formatToolStatus(tool)
 		local bonus = player:GetAttribute("MedicineBonusHeal") or 0
 		local holdSec = tool:GetAttribute("UseDuration") or 1.5
 		return ("+%d HP  |  Hold %.1fs"):format(baseHeal + bonus, holdSec)
+	elseif tool:GetAttribute("InfiniteDurability") == true then
+		return ""
 	elseif dur and maxDur then
 		return ("Item HP: %d/%d"):format(dur, maxDur)
 	end
 	return ""
 end
 
--- ===== Custom 3D-Icon Hotbar (No Top Slot Numbers, No Text Names, Bottom-Right xN Multiplier!) =====
+-- ===== Custom 10-Slot 3D-Icon Hotbar (Keys 1-9, 0) + Overflow Backpack Bag =====
+local MAX_HOTBAR_SLOTS = 10
+
 local hotbarWrap = make("Frame", {
 	Name = "CustomHotbar",
 	Size = UDim2.fromOffset(0, 62),
@@ -1477,6 +1876,146 @@ make("UIListLayout", {
 	Padding = UDim.new(0, 7),
 	SortOrder = Enum.SortOrder.LayoutOrder,
 }, hotbarWrap)
+
+-- Overflow Backpack Bag Drawer (holds item #11+ cleanly; click any item to swap into your 10-slot Hotbar!)
+local bagPanel = make("Frame", {
+	Name = "BackpackBagPanel",
+	Size = UDim2.fromOffset(424, 300),
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -88),
+	BackgroundColor3 = Color3.fromRGB(18, 21, 30),
+	BackgroundTransparency = 0.05,
+	Visible = false,
+	ZIndex = 22,
+}, gui)
+attachResponsiveScale(bagPanel, 0.62, 700)
+make("UICorner", { CornerRadius = UDim.new(0, 14) }, bagPanel)
+addStroke(bagPanel, Color3.fromRGB(118, 134, 168), 2.4)
+
+local bagHeader = make("Frame", {
+	Size = UDim2.new(1, 0, 0, 42),
+	BackgroundColor3 = Color3.fromRGB(28, 32, 46),
+	BorderSizePixel = 0,
+	ZIndex = 23,
+}, bagPanel)
+make("UICorner", { CornerRadius = UDim.new(0, 14) }, bagHeader)
+local bagTitle = makeLabel({
+	Size = UDim2.new(1, -56, 1, 0),
+	Position = UDim2.fromOffset(14, 0),
+	Text = "Backpack (0)",
+	TextSize = 18,
+	TextColor3 = Color3.fromRGB(242, 246, 255),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 24,
+}, bagHeader)
+local bagCloseBtn = make("TextButton", {
+	Size = UDim2.fromOffset(28, 28),
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -10, 0.5, 0),
+	BackgroundColor3 = Color3.fromRGB(214, 48, 56),
+	TextColor3 = Color3.new(1, 1, 1),
+	Font = Enum.Font.FredokaOne,
+	TextSize = 16,
+	Text = "X",
+	ZIndex = 24,
+}, bagHeader)
+make("UICorner", { CornerRadius = UDim.new(0, 7) }, bagCloseBtn)
+addStroke(bagCloseBtn, Color3.new(0, 0, 0), 1.6)
+bagCloseBtn.MouseButton1Click:Connect(function()
+	bagPanel.Visible = false
+	bagToggleStroke.Color = Color3.fromRGB(118, 148, 206)
+end)
+
+makeLabel({
+	Size = UDim2.new(1, -24, 0, 18),
+	Position = UDim2.fromOffset(12, 45),
+	Text = "Click any item to swap it into your 10-slot Hotbar",
+	TextSize = 12,
+	TextColor3 = Color3.fromRGB(162, 174, 198),
+	TextXAlignment = Enum.TextXAlignment.Left,
+	ZIndex = 23,
+}, bagPanel)
+
+local bagScroll = make("ScrollingFrame", {
+	Size = UDim2.new(1, -20, 1, -74),
+	Position = UDim2.fromOffset(10, 66),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollBarThickness = 5,
+	ZIndex = 23,
+}, bagPanel)
+make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, bagScroll)
+
+local bagGrid = make("Frame", {
+	Size = UDim2.new(1, -6, 0, 140),
+	BackgroundTransparency = 1,
+	ZIndex = 23,
+}, bagScroll)
+local bagGridLayout = make("UIGridLayout", {
+	CellSize = UDim2.fromOffset(60, 60),
+	CellPadding = UDim2.fromOffset(8, 8),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+}, bagGrid)
+bagGridLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	bagGrid.Size = UDim2.new(1, -6, 0, math.max(70, bagGridLayout.AbsoluteContentSize.Y + 8))
+end)
+
+local bagEmptyLbl = makeLabel({
+	Size = UDim2.new(1, 0, 0, 40),
+	Position = UDim2.fromOffset(0, 48),
+	Text = "Your Backpack is empty (items beyond slot 10 go here).",
+	TextSize = 14,
+	TextColor3 = Color3.fromRGB(142, 152, 172),
+	ZIndex = 24,
+}, bagScroll)
+
+-- Sleek Backpack Toggle Button right next to slot 10 on the Hotbar (also toggles with B or ` key!)
+local bagToggleBtn = make("TextButton", {
+	Name = "BackpackToggleBtn",
+	Size = UDim2.fromOffset(56, 60),
+	BackgroundColor3 = Color3.fromRGB(36, 44, 62),
+	BackgroundTransparency = 0.14,
+	Text = "",
+	LayoutOrder = 999,
+	Visible = false,
+	ZIndex = 11,
+}, hotbarWrap)
+make("UICorner", { CornerRadius = UDim.new(0, 10) }, bagToggleBtn)
+local bagToggleStroke = addStroke(bagToggleBtn, Color3.fromRGB(118, 148, 206), 2.2)
+-- Drawn Backpack Icon
+local bTop = make("Frame", { Size = UDim2.fromOffset(18, 8), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 9), BackgroundColor3 = Color3.fromRGB(132, 92, 54), BorderSizePixel = 0, ZIndex = 12 }, bagToggleBtn)
+make("UICorner", { CornerRadius = UDim.new(0, 4) }, bTop)
+local bBody = make("Frame", { Size = UDim2.fromOffset(32, 30), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 15), BackgroundColor3 = Color3.fromRGB(168, 114, 62), BorderSizePixel = 0, ZIndex = 12 }, bagToggleBtn)
+make("UICorner", { CornerRadius = UDim.new(0, 7) }, bBody)
+addStroke(bBody, Color3.fromRGB(58, 36, 18), 1.6)
+local bPocket = make("Frame", { Size = UDim2.fromOffset(22, 11), AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -4), BackgroundColor3 = Color3.fromRGB(134, 86, 44), BorderSizePixel = 0, ZIndex = 13 }, bBody)
+make("UICorner", { CornerRadius = UDim.new(0, 4) }, bPocket)
+local bBuckle = make("Frame", { Size = UDim2.fromOffset(8, 4), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 10), BackgroundColor3 = Color3.fromRGB(246, 206, 78), BorderSizePixel = 0, ZIndex = 13 }, bBody)
+make("UICorner", { CornerRadius = UDim.new(0, 2) }, bBuckle)
+local bagBadgeLbl = make("TextLabel", {
+	Size = UDim2.fromOffset(30, 18),
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -3, 0, 3),
+	BackgroundColor3 = Color3.fromRGB(64, 188, 246),
+	Font = Enum.Font.FredokaOne,
+	TextSize = 12,
+	TextColor3 = Color3.new(1, 1, 1),
+	Text = "+0",
+	ZIndex = 15,
+}, bagToggleBtn)
+make("UICorner", { CornerRadius = UDim.new(1, 0) }, bagBadgeLbl)
+addStroke(bagBadgeLbl, Color3.new(0, 0, 0), 1.4)
+
+bagToggleBtn.MouseButton1Click:Connect(function()
+	bagPanel.Visible = not bagPanel.Visible
+	if bagPanel.Visible then
+		craftPanel.Visible = false
+		hintsPanel.Visible = false
+	end
+	bagToggleStroke.Color = bagPanel.Visible and Color3.fromRGB(255, 212, 86) or Color3.fromRGB(118, 148, 206)
+end)
 
 local hotbarOrder = {} -- ordered list of Tool instances (stable across equip/unequip!)
 local hotbarSlots = {} -- [tool] = { btn, stroke, vp, worldModel, cam, countLbl, barBg, barFill, onDot }
@@ -1588,34 +2127,48 @@ local function updateHotbarSlotState(tool)
 		slot.countLbl.Text = "x" .. tostring(qty)
 		slot.countLbl.TextColor3 = Color3.new(1, 1, 1)
 		slot.countLbl.Visible = true
+	elseif kind == "ammo" then
+		local qty = tool:GetAttribute("Quantity") or 0
+		slot.countLbl.Text = "x" .. tostring(qty)
+		slot.countLbl.TextColor3 = Color3.fromRGB(255, 224, 118)
+		slot.countLbl.Visible = true
 	elseif kind == "gun" then
-		local ammo = tool:GetAttribute("Ammo") or 0
-		slot.countLbl.Text = tostring(ammo)
-		slot.countLbl.TextColor3 = Color3.fromRGB(255, 216, 110)
+		local loaded = tool:GetAttribute("Ammo") or 0
+		local reserve = player:GetAttribute("ReserveAmmo") or 0
+		slot.countLbl.Text = ("%d/%d"):format(loaded, reserve)
+		slot.countLbl.TextColor3 = (loaded > 0) and Color3.fromRGB(255, 224, 118) or Color3.fromRGB(255, 92, 92)
 		slot.countLbl.Visible = true
 	else
 		slot.countLbl.Visible = false
 	end
 
-	-- Bottom micro-bar for Flashlight 5-min Battery or damaged Melee/Torch durability
+	-- Universal bottom durability / battery bar on ALL tools (100%-50% Green, 50%-25% Yellow, <=25% Red!)
+	local function applyBarColor(frac)
+		if frac >= 0.50 then
+			return Color3.fromRGB(78, 224, 112)
+		elseif frac > 0.25 then
+			return Color3.fromRGB(250, 204, 42)
+		else
+			return Color3.fromRGB(232, 54, 58)
+		end
+	end
+
 	if kind == "flashlight" then
 		local bat = math.max(0, tool:GetAttribute("Battery") or 0)
 		local maxBat = math.max(1, tool:GetAttribute("MaxBattery") or 300)
 		local frac = math.clamp(bat / maxBat, 0, 1)
 		slot.barBg.Visible = true
 		slot.barFill.Size = UDim2.fromScale(frac, 1)
-		slot.barFill.BackgroundColor3 = (frac > 0.5) and Color3.fromRGB(78, 224, 112)
-			or ((frac > 0.2) and Color3.fromRGB(250, 204, 42) or Color3.fromRGB(232, 54, 58))
+		slot.barFill.BackgroundColor3 = applyBarColor(frac)
 		slot.onDot.Visible = (tool:GetAttribute("FlashlightOn") == true)
-	elseif (kind == "melee" or kind == "torch") then
+	elseif kind == "gun" or kind == "melee" or kind == "torch" then
 		local dur = tool:GetAttribute("Durability")
 		local maxDur = tool:GetAttribute("MaxDurability")
-		if dur and maxDur and maxDur > 0 and dur < maxDur then
+		if (tool:GetAttribute("InfiniteDurability") ~= true) and dur and maxDur and maxDur > 0 then
 			local frac = math.clamp(dur / maxDur, 0, 1)
 			slot.barBg.Visible = true
 			slot.barFill.Size = UDim2.fromScale(frac, 1)
-			slot.barFill.BackgroundColor3 = (frac > 0.5) and Color3.fromRGB(78, 224, 112)
-				or ((frac > 0.25) and Color3.fromRGB(250, 198, 42) or Color3.fromRGB(232, 54, 58))
+			slot.barFill.BackgroundColor3 = applyBarColor(frac)
 		else
 			slot.barBg.Visible = false
 		end
@@ -1802,6 +2355,23 @@ local function rebuildHotbar()
 				end)
 
 				btn.MouseButton1Click:Connect(function()
+					local curIdx = table.find(hotbarOrder, item)
+					if curIdx and curIdx > MAX_HOTBAR_SLOTS then
+						-- Clicking an item in the Backpack swaps it cleanly into your 10-slot Hotbar & equips it!
+						local charNow = player.Character
+						local equippedNow = charNow and charNow:FindFirstChildOfClass("Tool")
+						local targetSlot = MAX_HOTBAR_SLOTS
+						if equippedNow then
+							local eqIdx = table.find(hotbarOrder, equippedNow)
+							if eqIdx and eqIdx <= MAX_HOTBAR_SLOTS then
+								targetSlot = eqIdx
+							end
+						end
+						if targetSlot <= #hotbarOrder then
+							hotbarOrder[curIdx], hotbarOrder[targetSlot] = hotbarOrder[targetSlot], hotbarOrder[curIdx]
+							rebuildHotbar()
+						end
+					end
 					toggleEquipTool(item)
 				end)
 			end
@@ -1810,16 +2380,41 @@ local function rebuildHotbar()
 	addNewFrom(bag)
 	addNewFrom(char)
 
+	-- Strictly place slots 1..10 in the bottom Hotbar (Keys 1-9, 0) and overflow items (11+) inside the Backpack drawer!
+	local overflowCount = 0
 	for idx, t in ipairs(hotbarOrder) do
 		local slot = hotbarSlots[t]
 		if slot then
-			slot.btn.LayoutOrder = idx
+			local baseZ
+			if idx <= MAX_HOTBAR_SLOTS then
+				slot.btn.Parent = hotbarWrap
+				slot.btn.LayoutOrder = idx
+				baseZ = 11
+			else
+				overflowCount += 1
+				slot.btn.Parent = bagGrid
+				slot.btn.LayoutOrder = overflowCount
+				baseZ = 24
+			end
+			slot.btn.ZIndex = baseZ
+			slot.vp.ZIndex = baseZ + 1
+			slot.barBg.ZIndex = baseZ + 2
+			slot.cdOverlay.ZIndex = baseZ + 2
+			slot.barFill.ZIndex = baseZ + 3
+			slot.countLbl.ZIndex = baseZ + 3
+			slot.onDot.ZIndex = baseZ + 3
 			updateHotbarSlotState(t)
 		end
 	end
+	bagTitle.Text = ("Backpack (%d)"):format(overflowCount)
+	bagBadgeLbl.Text = "+" .. tostring(overflowCount)
+	bagBadgeLbl.Visible = (overflowCount > 0)
+	bagToggleBtn.Visible = (overflowCount > 0 or bagPanel.Visible)
+	bagToggleStroke.Color = bagPanel.Visible and Color3.fromRGB(255, 212, 86) or Color3.fromRGB(118, 148, 206)
+	bagEmptyLbl.Visible = (overflowCount == 0)
 end
 
--- Silent PC number keys 1-9, 0 still equip slots 1-10 even though slot numbers are hidden!
+-- Silent PC number keys 1-9, 0 equip slots 1-10; B / Backquote toggles Backpack drawer!
 local SLOT_KEY_INDEX = {
 	[Enum.KeyCode.One] = 1,
 	[Enum.KeyCode.Two] = 2,
@@ -1836,8 +2431,17 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
 		return
 	end
+	if input.KeyCode == Enum.KeyCode.B or input.KeyCode == Enum.KeyCode.Backquote then
+		bagPanel.Visible = not bagPanel.Visible
+		if bagPanel.Visible then
+			craftPanel.Visible = false
+			hintsPanel.Visible = false
+		end
+		rebuildHotbar()
+		return
+	end
 	local slotIdx = SLOT_KEY_INDEX[input.KeyCode]
-	if slotIdx and hotbarOrder[slotIdx] then
+	if slotIdx and slotIdx <= MAX_HOTBAR_SLOTS and hotbarOrder[slotIdx] then
 		toggleEquipTool(hotbarOrder[slotIdx])
 	end
 end)
@@ -1851,7 +2455,7 @@ local function watchTool(tool)
 		itemStatusLabel.Text = txt
 		itemStatusLabel.Visible = (txt ~= "")
 	end
-	for _, attr in ipairs({ "Ammo", "Durability", "MaxDurability", "StructureHP", "Quantity", "Battery", "MaxBattery", "FlashlightOn" }) do
+	for _, attr in ipairs({ "Ammo", "MagSize", "ReloadingUntil", "Durability", "MaxDurability", "StructureHP", "Quantity", "Battery", "MaxBattery", "FlashlightOn" }) do
 		tool:GetAttributeChangedSignal(attr):Connect(function()
 			updateHotbarSlotState(tool)
 			if tool.Parent == player.Character then
@@ -1884,14 +2488,17 @@ local function watchTool(tool)
 			if now < (toolCooldownEnd[tool] or 0) then
 				return
 			end
+			if workspace:GetServerTimeNow() < (tool:GetAttribute("ReloadingUntil") or 0) then
+				return
+			end
 			local char = player.Character
 			local hum = char and char:FindFirstChildOfClass("Humanoid")
 			if not hum or hum.Health <= 0 or char:GetAttribute("Downed") then
 				return
 			end
-			local ammo = tool:GetAttribute("Ammo") or 0
+			local loaded = tool:GetAttribute("Ammo") or 0
 			local cd = getEffectiveToolCooldown(tool)
-			if ammo > 0 then
+			if loaded > 0 then
 				toolCooldownEnd[tool] = now + cd
 				toolCooldownDur[tool] = cd
 				local isShotgun = (tool:GetAttribute("WeaponId") == "Shotgun")
@@ -1975,6 +2582,18 @@ local function watchBackpack(bag)
 	rebuildHotbar()
 end
 watchBackpack(backpack)
+player:GetAttributeChangedSignal("ReserveAmmo"):Connect(function()
+	for toolObj in pairs(hotbarSlots) do
+		if toolObj:GetAttribute("Kind") == "gun" then
+			updateHotbarSlotState(toolObj)
+		end
+	end
+	local char = player.Character
+	local held = char and char:FindFirstChildOfClass("Tool")
+	if held and held:GetAttribute("Kind") == "gun" then
+		itemStatusLabel.Text = formatToolStatus(held)
+	end
+end)
 player.CharacterAdded:Connect(function(newChar)
 	cancelMedHold(false)
 	itemStatusLabel.Visible = false
@@ -2243,6 +2862,27 @@ mobileDropBtn.MouseButton1Click:Connect(function()
 	dropItemEvent:FireServer()
 end)
 
+-- Mobile RELOAD Button (positioned beside Drop & directly above Sprint / Jump — shown when holding a Gun!)
+local mobileReloadBtn = make("TextButton", {
+	Name = "MobileReloadBtn",
+	Size = UDim2.fromOffset(72, 48),
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -104, 0.52, 0),
+	BackgroundColor3 = Color3.fromRGB(224, 152, 34),
+	TextColor3 = Color3.new(1, 1, 1),
+	Font = Enum.Font.FredokaOne,
+	TextSize = 15,
+	Text = "RELOAD",
+	Visible = false,
+	ZIndex = 7,
+}, gui)
+make("UICorner", { CornerRadius = UDim.new(0, 12) }, mobileReloadBtn)
+addStroke(mobileReloadBtn, Color3.new(0, 0, 0), 2.5)
+addTextStroke(mobileReloadBtn, Color3.new(0, 0, 0), 2)
+mobileReloadBtn.MouseButton1Click:Connect(function()
+	reloadGunEvent:FireServer()
+end)
+
 -- Reposition Roblox's mobile Jump button slightly left & directly below MobileDropBtn!
 local function repositionMobileJumpButton()
 	if not isMobileTouch then
@@ -2364,8 +3004,55 @@ local dangerFactor = 0
 local nearestZombieDist = 999
 local nearestZombieType = nil
 
--- ===== Short-Range Night Surroundings Light (~2 Roblox Arms, ZERO Self-Glow!) & Grass Footsteps =====
-local GRASS_FOOTSTEP_ID = "rbxassetid://507863105"
+-- ===== Short-Range Night Surroundings Light (~2 Roblox Arms, ZERO Self-Glow!) & Material Footsteps =====
+local FOOTSTEP_PACKS = {
+	Grass = {
+		ids = { "rbxassetid://133687456650659", "rbxassetid://103063094374642", "rbxassetid://96035782460083" },
+		vol = 0.44,
+	},
+	Dirt = {
+		ids = { "rbxassetid://80932364310315", "rbxassetid://130611100801821", "rbxassetid://97480467702673", "rbxassetid://114765760744945" },
+		vol = 0.46,
+	},
+	Wood = {
+		ids = { "rbxassetid://121617932377026", "rbxassetid://115817643566886", "rbxassetid://83590661139010" },
+		vol = 0.48,
+	},
+	Stone = {
+		ids = { "rbxassetid://133325104274958", "rbxassetid://80346333847986", "rbxassetid://140594308250996" },
+		vol = 0.46,
+	},
+	Metal = {
+		ids = { "rbxassetid://139723537411614", "rbxassetid://122668036980895", "rbxassetid://98060045106272" },
+		vol = 0.44,
+	},
+	Water = {
+		ids = { "rbxassetid://127535679679925", "rbxassetid://131880769929031", "rbxassetid://96891952448950" },
+		vol = 0.52,
+	},
+}
+
+local function pickFootstepSurface(mat, rootY)
+	if mat == Enum.Material.Water or (rootY and rootY <= -1.4) then
+		return "Water"
+	elseif mat == Enum.Material.Grass or mat == Enum.Material.LeafyGrass then
+		return "Grass"
+	elseif mat == Enum.Material.Ground or mat == Enum.Material.Mud or mat == Enum.Material.Sand or mat == Enum.Material.Snow or mat == Enum.Material.Salt then
+		return "Dirt"
+	elseif mat == Enum.Material.Wood or mat == Enum.Material.WoodPlanks then
+		return "Wood"
+	elseif mat == Enum.Material.Metal or mat == Enum.Material.CorrodedMetal or mat == Enum.Material.DiamondPlate or mat == Enum.Material.Foil then
+		return "Metal"
+	elseif mat == Enum.Material.Rock or mat == Enum.Material.Slate or mat == Enum.Material.Concrete or mat == Enum.Material.Cobblestone
+		or mat == Enum.Material.Brick or mat == Enum.Material.Basalt or mat == Enum.Material.Pebble or mat == Enum.Material.Limestone
+		or mat == Enum.Material.Pavement or mat == Enum.Material.Sandstone or mat == Enum.Material.Asphalt
+	then
+		return "Stone"
+	end
+	return "Dirt"
+end
+
+local footstepStepConn = nil
 local nightRimLights = {}
 
 local function updatePersonalNightLight()
@@ -2432,34 +3119,60 @@ local function setupCharacterAtmosphere(char)
 		end
 		updatePersonalNightLight()
 
-		-- 2. Replace default Roblox plastic footsteps with forest grass footsteps
+		-- 2. Replace default Roblox plastic footsteps with distance-synced material footsteps (Grass, Ground/Dirt, Wood, Stone, Metal, Water!)
 		local runSound = root:WaitForChild("Running", 6)
 		if runSound and runSound:IsA("Sound") then
-			local function applyMaterialFootstep()
-				if runSound.SoundId ~= GRASS_FOOTSTEP_ID then
-					runSound.SoundId = GRASS_FOOTSTEP_ID
-				end
-				local mat = hum.FloorMaterial
-				if mat == Enum.Material.Wood or mat == Enum.Material.WoodPlanks then
-					runSound.Volume = 0.38
-					runSound.PlaybackSpeed = isSprinting and 1.38 or 1.05
-				elseif mat == Enum.Material.Concrete or mat == Enum.Material.Metal or mat == Enum.Material.Rock or mat == Enum.Material.Slate then
-					runSound.Volume = 0.40
-					runSound.PlaybackSpeed = isSprinting and 1.42 or 1.10
-				else
-					-- Grass, LeafyGrass, Ground, Mud, Forest floor
-					runSound.Volume = 0.48
-					runSound.PlaybackSpeed = isSprinting and 1.28 or 0.92
-				end
-			end
-			applyMaterialFootstep()
-			hum:GetPropertyChangedSignal("FloorMaterial"):Connect(applyMaterialFootstep)
-			hum.Running:Connect(function(speed)
-				if speed > 0.5 then
-					applyMaterialFootstep()
-				end
-			end)
+			runSound.Volume = 0
+			runSound.SoundId = ""
 		end
+		if footstepStepConn then
+			footstepStepConn:Disconnect()
+			footstepStepConn = nil
+		end
+		local strideAccum = 0
+		local lastFootPos = root.Position
+		local lastStepIdx = 0
+		footstepStepConn = RunService.RenderStepped:Connect(function()
+			if not char.Parent or not root.Parent or hum.Health <= 0 then
+				return
+			end
+			if player:GetAttribute("AdminFly") == true or char:GetAttribute("Downed") then
+				lastFootPos = root.Position
+				strideAccum = 0
+				return
+			end
+			local curPos = root.Position
+			local dx = curPos.X - lastFootPos.X
+			local dz = curPos.Z - lastFootPos.Z
+			local horiz = math.sqrt(dx * dx + dz * dz)
+			lastFootPos = curPos
+
+			local mat = hum.FloorMaterial
+			if mat == Enum.Material.Air or horiz < 0.02 or horiz > 6 then
+				return
+			end
+			strideAccum += horiz
+			local strideLen = isSprinting and 6.2 or 5.0
+			if strideAccum >= strideLen then
+				strideAccum = 0
+				local surf = pickFootstepSurface(mat, curPos.Y)
+				local pack = FOOTSTEP_PACKS[surf] or FOOTSTEP_PACKS.Dirt
+				local ids = pack.ids
+				local pickIdx = math.random(1, #ids)
+				if #ids > 1 and pickIdx == lastStepIdx then
+					pickIdx = (pickIdx % #ids) + 1
+				end
+				lastStepIdx = pickIdx
+				local s = Instance.new("Sound")
+				s.SoundId = ids[pickIdx]
+				s.Volume = pack.vol * (isSprinting and 1.18 or 0.92)
+				s.PlaybackSpeed = (isSprinting and 1.08 or 0.96) * (math.random(94, 106) / 100)
+				s.RollOffMaxDistance = 42
+				s.Parent = root
+				s:Play()
+				Debris:AddItem(s, 2.0)
+			end
+		end)
 	end)
 end
 
@@ -2588,22 +3301,23 @@ task.spawn(function()
 	end
 end)
 
--- Occasional distant eerie lightning flash during Night
+-- Occasional distant eerie lightning flash during Night or Rainy storms
 task.spawn(function()
 	while true do
-		task.wait(math.random(32, 55))
-		if phase.Value == "Night" then
+		local isRain = (getCurrentWeather() == "Rainy")
+		task.wait(isRain and math.random(18, 34) or math.random(32, 55))
+		if phase.Value == "Night" or getCurrentWeather() == "Rainy" then
 			local origBright = Lighting.Brightness
 			local origAmbient = Lighting.OutdoorAmbient
-			Lighting.Brightness = 1.65
-			Lighting.OutdoorAmbient = Color3.fromRGB(115, 132, 162)
+			Lighting.Brightness = math.max(origBright + 1.4, 1.85)
+			Lighting.OutdoorAmbient = Color3.fromRGB(132, 152, 186)
 			task.wait(0.08)
 			Lighting.Brightness = origBright
 			Lighting.OutdoorAmbient = origAmbient
 			task.wait(0.07)
 			if math.random() < 0.55 then
-				Lighting.Brightness = 1.15
-				Lighting.OutdoorAmbient = Color3.fromRGB(92, 108, 138)
+				Lighting.Brightness = math.max(origBright + 0.95, 1.35)
+				Lighting.OutdoorAmbient = Color3.fromRGB(108, 126, 158)
 				task.wait(0.06)
 				Lighting.Brightness = origBright
 				Lighting.OutdoorAmbient = origAmbient
@@ -2612,13 +3326,308 @@ task.spawn(function()
 	end
 end)
 
+-- =========================================================================
+-- LIVE 3D GREEN / RED BUILD PLACEMENT GHOST PREVIEW & CLIENT RAINSTORM VFX
+-- =========================================================================
+local CLIENT_BUILD_SPECS = {
+	CraftingTable = { dist = 7.5,  radius = 3.2, clearance = 4.0, labelY = 4.6 },
+	Campfire      = { dist = 7.5,  radius = 2.8, clearance = 4.5, labelY = 3.4 },
+	WoodFence     = { dist = 8.0,  radius = 5.0, clearance = 3.0, labelY = 6.6 },
+	WoodHouse     = { dist = 15.5, radius = 9.2, clearance = 6.0, labelY = 16.0 },
+	StoneHouse    = { dist = 15.5, radius = 9.2, clearance = 6.0, labelY = 16.0 },
+	IronHouse     = { dist = 15.5, radius = 9.2, clearance = 6.0, labelY = 16.0 },
+}
+
+local CLIENT_STRUCTURE_FOLDERS = {
+	"PlayerStructures",
+	"Villages",
+	"Cabins",
+	"AbandonedTents",
+	"SpecialLandmarks",
+	"CustomStructures",
+}
+
+local VALID_GHOST_COLOR = Color3.fromRGB(52, 232, 102)
+local VALID_OUTLINE_COLOR = Color3.fromRGB(142, 255, 174)
+local INVALID_GHOST_COLOR = Color3.fromRGB(238, 52, 58)
+local INVALID_OUTLINE_COLOR = Color3.fromRGB(255, 146, 146)
+
+local activeBuildGhost = nil -- { model, buildType, parts, highlight, statusLabel, lastValid }
+
+local function destroyBuildGhost()
+	if activeBuildGhost then
+		if activeBuildGhost.model and activeBuildGhost.model.Parent then
+			activeBuildGhost.model:Destroy()
+		end
+		activeBuildGhost = nil
+	end
+end
+
+local function createBuildGhostModel(buildType)
+	local m = Instance.new("Model")
+	m.Name = "BuildGhostPreview"
+	local parts = {}
+
+	local rootPart = Instance.new("Part")
+	rootPart.Name = "GhostRoot"
+	rootPart.Anchored = true
+	rootPart.CanCollide = false
+	rootPart.CanQuery = false
+	rootPart.CanTouch = false
+	rootPart.CastShadow = false
+	rootPart.Transparency = 1
+	rootPart.Size = Vector3.new(0.2, 0.2, 0.2)
+	rootPart.CFrame = CFrame.new(0, 0, 0)
+	rootPart.Parent = m
+	m.PrimaryPart = rootPart
+	m.WorldPivot = CFrame.new(0, 0, 0)
+
+	local function gPart(size, relCF, shape)
+		local p = Instance.new("Part")
+		if shape then p.Shape = shape end
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CastShadow = false
+		p.Material = Enum.Material.SmoothPlastic
+		p.Color = VALID_GHOST_COLOR
+		p.Transparency = 0.46
+		p.Size = size
+		p.CFrame = typeof(relCF) == "CFrame" and relCF or CFrame.new(relCF)
+		p.Parent = m
+		table.insert(parts, p)
+		return p
+	end
+
+	local function gWedge(size, relCF)
+		local p = Instance.new("WedgePart")
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CastShadow = false
+		p.Material = Enum.Material.SmoothPlastic
+		p.Color = VALID_GHOST_COLOR
+		p.Transparency = 0.46
+		p.Size = size
+		p.CFrame = relCF
+		p.Parent = m
+		table.insert(parts, p)
+		return p
+	end
+
+	if buildType == "CraftingTable" then
+		gPart(Vector3.new(5.6, 0.55, 3.6), CFrame.new(0, 3.1, 0))
+		for _, lx in ipairs({ -2.3, 2.3 }) do
+			for _, lz in ipairs({ -1.3, 1.3 }) do
+				gPart(Vector3.new(0.55, 3.0, 0.55), CFrame.new(lx, 1.5, lz))
+			end
+		end
+		gPart(Vector3.new(0.5, 0.7, 0.5), CFrame.new(2.1, 3.7, -1.1))
+	elseif buildType == "Campfire" then
+		for s = 1, 8 do
+			local a = (s / 8) * math.pi * 2
+			gPart(Vector3.new(1.1, 0.8, 1.0), CFrame.new(math.cos(a) * 2.1, 0.35, math.sin(a) * 2.1) * CFrame.Angles(0, a, 0))
+		end
+		for i = 1, 3 do
+			gPart(Vector3.new(3.2, 0.6, 0.6), CFrame.new(0, 0.45, 0) * CFrame.Angles(0, (i / 3) * math.pi, math.rad(14)), Enum.PartType.Cylinder)
+		end
+		gPart(Vector3.new(1.7, 1.4, 1.7), CFrame.new(0, 0.85, 0), Enum.PartType.Ball)
+	elseif buildType == "WoodFence" then
+		gPart(Vector3.new(9.5, 5.2, 1.1), CFrame.new(0, 2.5, 0))
+		for i = -3, 3 do
+			gPart(Vector3.new(0.75, 6.2, 0.75), CFrame.new(i * 1.45, 2.9, 0) * CFrame.Angles(math.rad(-8), 0, 0))
+		end
+		gPart(Vector3.new(9.8, 0.7, 0.35), CFrame.new(0, 1.6, 0.58))
+		gPart(Vector3.new(9.8, 0.7, 0.35), CFrame.new(0, 3.6, 0.58))
+	else
+		-- Survival House ghost silhouette (16x16 footprint, doorway facing builder, pitched gable roof!)
+		local W, D, H = 16, 16, 10
+		local floorTop, wallTop = 1.0, 11.0
+		gPart(Vector3.new(W, 1.0, D), CFrame.new(0, 0.5, 0))
+		gPart(Vector3.new(W, H, 1.2), CFrame.new(0, floorTop + H * 0.5, -7.4))
+		gPart(Vector3.new(1.2, H, D), CFrame.new(-7.4, floorTop + H * 0.5, 0))
+		gPart(Vector3.new(1.2, H, D), CFrame.new(7.4, floorTop + H * 0.5, 0))
+		gPart(Vector3.new(5.5, H, 1.2), CFrame.new(-5.25, floorTop + H * 0.5, 7.4))
+		gPart(Vector3.new(5.5, H, 1.2), CFrame.new(5.25, floorTop + H * 0.5, 7.4))
+		gPart(Vector3.new(5.4, 2.4, 1.2), CFrame.new(0, floorTop + 8.8, 7.4))
+		local halfW = W * 0.5
+		local pitchRad = math.rad(25)
+		local ridgeH = halfW * math.tan(pitchRad)
+		for _, zEnd in ipairs({ -7.4, 7.4 }) do
+			gWedge(Vector3.new(1.1, ridgeH, halfW), CFrame.new(-halfW * 0.5, wallTop + ridgeH * 0.5, zEnd) * CFrame.Angles(0, math.rad(90), 0))
+			gWedge(Vector3.new(1.1, ridgeH, halfW), CFrame.new(halfW * 0.5, wallTop + ridgeH * 0.5, zEnd) * CFrame.Angles(0, math.rad(-90), 0))
+		end
+		local slopeLen = (halfW + 1.8) / math.cos(pitchRad)
+		local ridgeTopY = wallTop + ridgeH + 0.35
+		local dxMid = slopeLen * 0.5 * math.cos(pitchRad)
+		local dyMid = slopeLen * 0.5 * math.sin(pitchRad)
+		gPart(Vector3.new(slopeLen, 0.72, D + 2.6), CFrame.new(-dxMid, ridgeTopY - dyMid, 0) * CFrame.Angles(0, 0, pitchRad))
+		gPart(Vector3.new(slopeLen, 0.72, D + 2.6), CFrame.new(dxMid, ridgeTopY - dyMid, 0) * CFrame.Angles(0, 0, -pitchRad))
+	end
+
+	local hl = Instance.new("Highlight")
+	hl.Name = "GhostHighlight"
+	hl.FillColor = VALID_GHOST_COLOR
+	hl.FillTransparency = 0.62
+	hl.OutlineColor = VALID_OUTLINE_COLOR
+	hl.OutlineTransparency = 0.0
+	hl.DepthMode = Enum.HighlightDepthMode.Occluded
+	hl.Parent = m
+
+	local spec = CLIENT_BUILD_SPECS[buildType] or { labelY = 4.6 }
+	local bb = Instance.new("BillboardGui")
+	bb.Name = "PlacementHint"
+	bb.Size = UDim2.fromOffset(220, 30)
+	bb.StudsOffset = Vector3.new(0, spec.labelY, 0)
+	bb.AlwaysOnTop = true
+	bb.MaxDistance = 80
+	bb.Parent = rootPart
+
+	local statusLbl = makeLabel({
+		Size = UDim2.fromScale(1, 1),
+		Text = "Ready to Place",
+		TextSize = 16,
+		TextColor3 = VALID_OUTLINE_COLOR,
+		ZIndex = 10,
+	}, bb)
+
+	m.Parent = workspace
+	return {
+		model = m,
+		buildType = buildType,
+		parts = parts,
+		highlight = hl,
+		statusLabel = statusLbl,
+		lastValid = nil,
+	}
+end
+
+local function checkClientBuildClearance(pos, buildType)
+	if math.sqrt(pos.X * pos.X + pos.Z * pos.Z) > 1445 then
+		return false, "Too Close to Map Edge"
+	end
+	if pos.Y <= -3.5 then
+		return false, "Cannot Place in Water"
+	end
+	local spec = CLIENT_BUILD_SPECS[buildType] or { radius = 3.2, clearance = 4.0 }
+	local minGap = spec.radius + spec.clearance
+
+	local function isBlocked(inst)
+		if inst == (activeBuildGhost and activeBuildGhost.model) then
+			return false
+		end
+		local cf, sz
+		if inst:IsA("Model") then
+			cf, sz = inst:GetBoundingBox()
+		elseif inst:IsA("BasePart") then
+			cf, sz = inst.CFrame, inst.Size
+		else
+			return false
+		end
+		if sz.Magnitude < 1.5 then
+			return false
+		end
+		local qx = math.max(0, math.abs(pos.X - cf.Position.X) - sz.X * 0.5)
+		local qz = math.max(0, math.abs(pos.Z - cf.Position.Z) - sz.Z * 0.5)
+		return (qx * qx + qz * qz) < (minGap * minGap)
+	end
+
+	for _, fname in ipairs(CLIENT_STRUCTURE_FOLDERS) do
+		local folder = workspace:FindFirstChild(fname)
+		if folder then
+			for _, child in ipairs(folder:GetChildren()) do
+				if isBlocked(child) then
+					return false, "Too Close to Structure"
+				end
+			end
+		end
+	end
+	local horrorProps = workspace:FindFirstChild("HorrorProps")
+	if horrorProps then
+		for _, child in ipairs(horrorProps:GetChildren()) do
+			if child.Name == "AbandonedCamp" and isBlocked(child) then
+				return false, "Too Close to Campsite"
+			end
+		end
+	end
+	return true, "Ready to Place"
+end
+
+-- Client-side Rainstorm Particle Ceiling + Soft Rain Ambience (automatically stays outside roofs!)
+local rainPart = Instance.new("Part")
+rainPart.Name = "ClientRainCeiling"
+rainPart.Anchored = true
+rainPart.CanCollide = false
+rainPart.CanQuery = false
+rainPart.CanTouch = false
+rainPart.CastShadow = false
+rainPart.Transparency = 1
+rainPart.Size = Vector3.new(78, 1, 78)
+rainPart.CFrame = CFrame.new(0, 200, 0)
+rainPart.Parent = workspace
+
+local rainEmitter = Instance.new("ParticleEmitter")
+rainEmitter.Name = "RainDrops"
+rainEmitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+rainEmitter.Orientation = Enum.ParticleOrientation.VelocityParallel
+rainEmitter.Color = ColorSequence.new(Color3.fromRGB(198, 218, 240))
+rainEmitter.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.85),
+	NumberSequenceKeypoint.new(0.15, 0.42),
+	NumberSequenceKeypoint.new(0.85, 0.48),
+	NumberSequenceKeypoint.new(1, 1),
+})
+rainEmitter.Size = NumberSequence.new(0.14)
+rainEmitter.Squash = NumberSequence.new(2.6)
+rainEmitter.Lifetime = NumberRange.new(0.85, 1.25)
+rainEmitter.Speed = NumberRange.new(64, 84)
+rainEmitter.Acceleration = Vector3.new(4, -36, 2)
+rainEmitter.EmissionDirection = Enum.NormalId.Bottom
+rainEmitter.Rate = 175
+rainEmitter.LightEmission = 0.10
+rainEmitter.Enabled = false
+rainEmitter.Parent = rainPart
+
+local rainMistEmitter = Instance.new("ParticleEmitter")
+rainMistEmitter.Name = "RainSpray"
+rainMistEmitter.Texture = "rbxasset://textures/particles/smoke_main.dds"
+rainMistEmitter.Color = ColorSequence.new(Color3.fromRGB(148, 164, 182))
+rainMistEmitter.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 1),
+	NumberSequenceKeypoint.new(0.4, 0.86),
+	NumberSequenceKeypoint.new(1, 1),
+})
+rainMistEmitter.Size = NumberSequence.new(10, 18)
+rainMistEmitter.Lifetime = NumberRange.new(2.2, 3.6)
+rainMistEmitter.Speed = NumberRange.new(8, 16)
+rainMistEmitter.EmissionDirection = Enum.NormalId.Bottom
+rainMistEmitter.Rate = 12
+rainMistEmitter.Enabled = false
+rainMistEmitter.Parent = rainPart
+
+local rainSound = Instance.new("Sound")
+rainSound.Name = "RainAmbience"
+rainSound.SoundId = "rbxassetid://9112854440"
+rainSound.Looped = true
+rainSound.Volume = 0
+rainSound.Parent = workspace
+
+local lastRoofCheck = 0
+local isUnderRoof = false
+local roofHitY = nil
+local buildTerrainRayParams = RaycastParams.new()
+buildTerrainRayParams.FilterType = Enum.RaycastFilterType.Include
+buildTerrainRayParams.FilterDescendantsInstances = { workspace.Terrain }
+
 RunService.RenderStepped:Connect(function(dt)
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local cam = workspace.CurrentCamera
 	local t = os.clock()
 
-	-- Highlight Mobile Drop button when holding an item (dimmed when empty-handed)
+	-- Highlight Mobile Drop button & toggle Mobile RELOAD button when holding a Gun
 	local heldTool = char and char:FindFirstChildOfClass("Tool")
 	if isMobileTouch then
 		local hasHeld = (heldTool ~= nil)
@@ -2628,6 +3637,13 @@ RunService.RenderStepped:Connect(function(dt)
 		mobileDropLbl.TextTransparency = hasHeld and 0 or 0.45
 		for _, dp in ipairs(dropIconParts) do
 			dp.BackgroundTransparency = hasHeld and 0 or 0.45
+		end
+		local holdingGun = (heldTool ~= nil and heldTool:GetAttribute("Kind") == "gun")
+		mobileReloadBtn.Visible = holdingGun
+		if holdingGun then
+			local reloadingNow = (workspace:GetServerTimeNow() < (heldTool:GetAttribute("ReloadingUntil") or 0))
+			mobileReloadBtn.BackgroundColor3 = reloadingNow and Color3.fromRGB(118, 126, 138) or Color3.fromRGB(224, 152, 34)
+			mobileReloadBtn.Text = reloadingNow and "..." or "RELOAD"
 		end
 	end
 
@@ -2737,18 +3753,27 @@ RunService.RenderStepped:Connect(function(dt)
 			pop.bb.StudsOffsetWorldSpace = pop.offset
 
 			local p = age / pop.duration
-			pop.label.Rotation = pop.rotStart + (pop.rotEnd - pop.rotStart) * (1 - (1 - p) * (1 - p))
+			local rotTarget = pop.rotTarget or pop.label
+			rotTarget.Rotation = pop.rotStart + (pop.rotEnd - pop.rotStart) * (1 - (1 - p) * (1 - p))
+			local pkS = pop.peakScale or 1.28
+			local bsS = pop.baseScale or 1.0
 			if age < 0.09 then
-				pop.scale.Scale = 0.30 + 0.98 * (age / 0.09)
+				pop.scale.Scale = 0.30 + (pkS - 0.30) * (age / 0.09)
 			elseif age < 0.22 then
-				pop.scale.Scale = 1.28 - 0.28 * ((age - 0.09) / 0.13)
+				pop.scale.Scale = pkS - (pkS - bsS) * ((age - 0.09) / 0.13)
 			else
-				pop.scale.Scale = 1.0 - 0.20 * ((age - 0.22) / math.max(0.01, pop.duration - 0.22))
+				pop.scale.Scale = bsS - (bsS * 0.20) * ((age - 0.22) / math.max(0.01, pop.duration - 0.22))
 			end
 			local fade = math.clamp((p - 0.56) / 0.44, 0, 1)
 			pop.label.TextTransparency = fade
 			if pop.stroke then
 				pop.stroke.Transparency = fade
+			end
+			if pop.extraVisuals then
+				for _, ev in ipairs(pop.extraVisuals) do
+					if ev.frame then ev.frame.BackgroundTransparency = fade end
+					if ev.stroke then ev.stroke.Transparency = fade end
+				end
 			end
 		end
 	end
@@ -2768,23 +3793,23 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 	end
 
-	-- Perimeter Map-Edge Fog Intensifier: thickens mist smoothly near outer mountains & restores cleanly when returning inward!
+	-- Perimeter Map-Edge Fog Intensifier: ONLY kicks in near the outer mountain rim (keeps interior Sunny days crystal clear!)
 	do
 		local root = char and char:FindFirstChild("HumanoidRootPart")
 		local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
 		if root and atmo then
 			local rDist = math.sqrt(root.Position.X * root.Position.X + root.Position.Z * root.Position.Z)
-			local edgeRaw = math.clamp((rDist - 1080) / 380, 0, 1)
+			local edgeRaw = math.clamp((rDist - 1235) / 245, 0, 1)
 			local edgeT = edgeRaw * edgeRaw * (3 - 2 * edgeRaw)
 			if edgeT > 0.005 or atmo:GetAttribute("EdgeFogActive") == true then
-				local baseDens = Lighting:GetAttribute("BaseAtmoDensity") or 0.50
-				local baseHaze = Lighting:GetAttribute("BaseAtmoHaze") or 4.6
-				local baseOff = Lighting:GetAttribute("BaseAtmoOffset") or 0.05
-				local baseFogEnd = Lighting:GetAttribute("BaseFogEnd") or 210
-				local targetDens = baseDens + (math.max(baseDens, 0.80) - baseDens) * edgeT
-				local targetHaze = baseHaze + (math.max(baseHaze, 8.2) - baseHaze) * edgeT
+				local baseDens = Lighting:GetAttribute("BaseAtmoDensity") or 0.15
+				local baseHaze = Lighting:GetAttribute("BaseAtmoHaze") or 0.70
+				local baseOff = Lighting:GetAttribute("BaseAtmoOffset") or 0.32
+				local baseFogEnd = Lighting:GetAttribute("BaseFogEnd") or 1050
+				local targetDens = baseDens + (math.max(baseDens, 0.82) - baseDens) * edgeT
+				local targetHaze = baseHaze + (math.max(baseHaze, 8.4) - baseHaze) * edgeT
 				local targetOff = baseOff * (1 - edgeT)
-				local targetFogEnd = baseFogEnd + (math.min(baseFogEnd, 92) - baseFogEnd) * edgeT
+				local targetFogEnd = baseFogEnd + (math.min(baseFogEnd, 88) - baseFogEnd) * edgeT
 				local lerpK = math.min(1, dt * 4.5)
 				atmo.Density += (targetDens - atmo.Density) * lerpK
 				atmo.Haze += (targetHaze - atmo.Haze) * lerpK
@@ -2800,6 +3825,103 @@ RunService.RenderStepped:Connect(function(dt)
 					atmo:SetAttribute("EdgeFogActive", false)
 				end
 			end
+		end
+	end
+
+	-- Update Client Rainstorm VFX & Rain Ambience (stays outdoors when sheltered under a house roof!)
+	do
+		local isRaining = (getCurrentWeather() == "Rainy")
+		if isRaining and cam then
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if root and (t - lastRoofCheck) > 0.22 then
+				lastRoofCheck = t
+				local rParams = RaycastParams.new()
+				rParams.FilterType = Enum.RaycastFilterType.Exclude
+				local excl = { char, rainPart, zombieFolder }
+				if activeBuildGhost and activeBuildGhost.model then
+					table.insert(excl, activeBuildGhost.model)
+				end
+				local treesF = workspace:FindFirstChild("Trees")
+				if treesF then table.insert(excl, treesF) end
+				rParams.FilterDescendantsInstances = excl
+				local upRes = workspace:Raycast(root.Position + Vector3.new(0, 2.2, 0), Vector3.new(0, 28, 0), rParams)
+				isUnderRoof = (upRes ~= nil)
+				roofHitY = upRes and upRes.Position.Y or nil
+			end
+			local anchorPos = cam.CFrame.Position
+			rainPart.CFrame = CFrame.new(anchorPos.X, anchorPos.Y + 34, anchorPos.Z)
+			-- Keep house interiors completely dry while hearing cozy muffled rain on the roof!
+			rainEmitter.Enabled = not isUnderRoof
+			rainMistEmitter.Enabled = not isUnderRoof
+			rainEmitter.Rate = 185
+			if not rainSound.IsPlaying then
+				pcall(function() rainSound:Play() end)
+			end
+			local targetVol = isUnderRoof and 0.09 or 0.24
+			rainSound.Volume += (targetVol - rainSound.Volume) * math.min(1, dt * 3.5)
+		else
+			rainEmitter.Enabled = false
+			rainMistEmitter.Enabled = false
+			if rainSound.Volume > 0.005 then
+				rainSound.Volume = math.max(0, rainSound.Volume - dt * 0.25)
+			elseif rainSound.IsPlaying then
+				rainSound:Stop()
+			end
+		end
+	end
+
+	-- Live 3D Green / Red Build Placement Hologram Preview (CraftingTable, Campfire, WoodFence, Houses)
+	do
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local isAliveStanding = (hum ~= nil and hum.Health > 0 and not char:GetAttribute("Downed"))
+		local buildType = (isAliveStanding and root and heldTool and heldTool:GetAttribute("Kind") == "build")
+			and heldTool:GetAttribute("WeaponId") or nil
+		if buildType then
+			if (not activeBuildGhost) or activeBuildGhost.buildType ~= buildType then
+				destroyBuildGhost()
+				activeBuildGhost = createBuildGhostModel(buildType)
+			end
+			local lookFlat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+			if lookFlat.Magnitude < 0.01 then
+				lookFlat = Vector3.new(0, 0, -1)
+			else
+				lookFlat = lookFlat.Unit
+			end
+			local spec = CLIENT_BUILD_SPECS[buildType] or { dist = 7.5 }
+			local targetXZ = root.Position + lookFlat * spec.dist
+			local res = workspace:Raycast(Vector3.new(targetXZ.X, root.Position.Y + 35, targetXZ.Z), Vector3.new(0, -90, 0), buildTerrainRayParams)
+
+			local placePos, isValid, reasonText
+			if not res or res.Material == Enum.Material.Water then
+				placePos = Vector3.new(targetXZ.X, math.max(-3.5, root.Position.Y - 2.8), targetXZ.Z)
+				isValid = false
+				reasonText = "Cannot Place on Water"
+			elseif res.Normal.Y < 0.78 then
+				placePos = res.Position
+				isValid = false
+				reasonText = "Terrain Too Steep"
+			else
+				placePos = res.Position
+				isValid, reasonText = checkClientBuildClearance(res.Position, buildType)
+			end
+
+			local placeCF = CFrame.lookAt(placePos, placePos + lookFlat)
+			activeBuildGhost.model:PivotTo(placeCF)
+
+			local fillCol = isValid and VALID_GHOST_COLOR or INVALID_GHOST_COLOR
+			local outCol = isValid and VALID_OUTLINE_COLOR or INVALID_OUTLINE_COLOR
+			if activeBuildGhost.lastValid ~= isValid then
+				activeBuildGhost.lastValid = isValid
+				for _, gp in ipairs(activeBuildGhost.parts) do
+					gp.Color = fillCol
+				end
+				activeBuildGhost.highlight.FillColor = fillCol
+				activeBuildGhost.highlight.OutlineColor = outCol
+				activeBuildGhost.statusLabel.TextColor3 = outCol
+			end
+			activeBuildGhost.statusLabel.Text = reasonText or (isValid and "Ready to Place" or "Cannot Place Here")
+		else
+			destroyBuildGhost()
 		end
 	end
 
@@ -2867,7 +3989,7 @@ RunService.RenderStepped:Connect(function(dt)
 		return
 	end
 
-	-- Update Bandage (1.5s) / Medkit (3.0s) Hold-to-Use Progress Bar
+	-- Update Bandage (1.5s) / Medkit (3.0s) Hold-to-Use Progress Bar OR Gun Reload Progress Bar
 	if medHold then
 		if heldTool ~= medHold.tool or not medHold.tool or medHold.tool.Parent ~= char then
 			cancelMedHold(true)
@@ -2885,6 +4007,22 @@ RunService.RenderStepped:Connect(function(dt)
 				useMedicineEvent:FireServer("Complete")
 			end
 		end
+	elseif heldTool and heldTool:GetAttribute("Kind") == "gun" then
+		local reloadEnd = heldTool:GetAttribute("ReloadingUntil") or 0
+		local serverNow = workspace:GetServerTimeNow()
+		if reloadEnd > serverNow then
+			local rDur = math.max(0.2, heldTool:GetAttribute("ReloadDuration") or heldTool:GetAttribute("ReloadTime") or 1.6)
+			local left = math.max(0, reloadEnd - serverNow)
+			local frac = math.clamp(1 - (left / rDur), 0, 1)
+			useProgressBg.Visible = true
+			useProgressFill.BackgroundColor3 = Color3.fromRGB(246, 186, 48)
+			useProgressFill.Size = UDim2.fromScale(frac, 1)
+			useProgressText.Text = ("Reloading %s... %.1fs"):format(heldTool.Name, left)
+		else
+			useProgressBg.Visible = false
+		end
+	else
+		useProgressBg.Visible = false
 	end
 
 	-- Subtle camera dread tremor when a zombie or boss is dangerously close
@@ -3181,6 +4319,91 @@ local function computeIdlePose(style, t)
 		}
 	end
 	return nil
+end
+
+-- Multi-joint fluid Gun Reload Animations (Pistol magazine swap + slide rack | Shotgun dual shell load + pump!)
+local function computeReloadPose(style, p)
+	if style == "shotgun" then
+		-- Tilt shotgun across chest; left hand loads 2 shells from belt then racks the pump action!
+		local rSh, rEl, rWr, lSh, lEl, waist
+		if p < 0.70 then
+			local shellWave = math.sin((p / 0.70) * math.pi * 2)
+			local reach = math.max(0, shellWave)
+			rSh = Vector3.new(64 + reach * 4, 24, -18)
+			rEl = 44
+			rWr = Vector3.new(-8, 0, -20)
+			lSh = Vector3.new(lerpNum(22, 68, reach), lerpNum(-14, -36, reach), lerpNum(8, 22, reach))
+			lEl = lerpNum(68, 46, reach)
+			waist = Vector3.new(-4, -10, 0)
+		elseif p < 0.88 then
+			-- Crisp pump-action pull back & forward snap
+			local k = smoothStep(0.70, 0.88, p)
+			local pump = math.sin(k * math.pi)
+			rSh = Vector3.new(74 + pump * 8, 16, -10)
+			rEl = 34 + pump * 10
+			rWr = Vector3.new(pump * 12, 0, -6)
+			lSh = Vector3.new(68 - pump * 20, -34, 16)
+			lEl = 34 + pump * 36
+			waist = Vector3.new(pump * 4, -8, 0)
+		else
+			local k = smoothStep(0.88, 1.0, p)
+			rSh = lerpVec3(Vector3.new(74, 16, -10), Vector3.new(80, 10, -4), k)
+			rEl = lerpNum(34, 26, k)
+			rWr = Vector3.zero
+			lSh = lerpVec3(Vector3.new(68, -34, 16), Vector3.new(70, -34, 16), k)
+			lEl = lerpNum(34, 34, k)
+			waist = Vector3.new(0, -8, 0)
+		end
+		return {
+			rSh = rSh, rEl = rEl, rWr = rWr,
+			lSh = lSh, lEl = lEl, lWr = Vector3.zero,
+			waist = waist, useLeft = true, useWaist = true,
+		}
+	else
+		-- Pistol reload: tilt gun -> drop old mag -> insert fresh magazine -> rack slide -> ready aim!
+		local rSh, rEl, rWr, lSh, lEl, waist
+		if p < 0.24 then
+			local k = smoothStep(0.0, 0.24, p)
+			rSh = lerpVec3(Vector3.new(86, 4, 0), Vector3.new(74, 26, -22), k)
+			rEl = lerpNum(14, 48, k)
+			rWr = lerpVec3(Vector3.zero, Vector3.new(12, 0, -28), k)
+			lSh = lerpVec3(Vector3.new(30, -14, 10), Vector3.new(18, -16, 8), k)
+			lEl = lerpNum(34, 68, k)
+			waist = Vector3.new(0, lerpNum(0, -10, k), 0)
+		elseif p < 0.56 then
+			-- Lift fresh mag from belt & seat firmly into pistol grip
+			local k = smoothStep(0.24, 0.56, p)
+			rSh = Vector3.new(74 + k * 4, 26, -22)
+			rEl = 48
+			rWr = Vector3.new(12, 0, -28)
+			lSh = lerpVec3(Vector3.new(18, -16, 8), Vector3.new(68, -36, 20), k)
+			lEl = lerpNum(68, 52, k)
+			waist = Vector3.new(-3 * k, -10, 0)
+		elseif p < 0.80 then
+			-- Rack top slide backward with crisp snap
+			local k = smoothStep(0.56, 0.80, p)
+			local rack = math.sin(k * math.pi)
+			rSh = Vector3.new(80 + rack * 8, 20 - k * 10, -16 + k * 10)
+			rEl = 40 - k * 14
+			rWr = Vector3.new(rack * 14, 0, -16 * (1 - k))
+			lSh = Vector3.new(76 - rack * 22, -32, 16)
+			lEl = 42 + rack * 34
+			waist = Vector3.new(rack * 4, -8 * (1 - k), 0)
+		else
+			local k = smoothStep(0.80, 1.0, p)
+			rSh = lerpVec3(Vector3.new(80, 10, -6), Vector3.new(86, 4, 0), k)
+			rEl = lerpNum(26, 14, k)
+			rWr = Vector3.zero
+			lSh = lerpVec3(Vector3.new(54, -22, 10), Vector3.new(16, -8, 4), k)
+			lEl = lerpNum(34, 16, k)
+			waist = Vector3.zero
+		end
+		return {
+			rSh = rSh, rEl = rEl, rWr = rWr,
+			lSh = lSh, lEl = lEl, lWr = Vector3.zero,
+			waist = waist, useLeft = true, useWaist = true,
+		}
+	end
 end
 
 local function computeSwingPose(anim, p)
@@ -3540,8 +4763,14 @@ RunService.Stepped:Connect(function()
 		local healing = (medHold ~= nil)
 		local target = nil
 		local activeStyle = heldTool and classifyWeaponStyle(heldKind, heldId) or nil
+		local reloadEnd = (heldTool and heldKind == "gun") and (heldTool:GetAttribute("ReloadingUntil") or 0) or 0
+		local isReloading = (reloadEnd > serverNow)
 
-		if swingAnim then
+		if isReloading and activeStyle then
+			local rDur = math.max(0.2, heldTool:GetAttribute("ReloadDuration") or heldTool:GetAttribute("ReloadTime") or 1.6)
+			local rp = math.clamp(1 - ((reloadEnd - serverNow) / rDur), 0, 1)
+			target = computeReloadPose(activeStyle, rp)
+		elseif swingAnim then
 			local p = math.clamp((t - swingAnim.startTime) / math.max(0.05, swingAnim.duration), 0, 1)
 			target = computeSwingPose(swingAnim, p)
 		elseif eating then
@@ -3586,6 +4815,19 @@ RunService.Stepped:Connect(function()
 					useLeft = true,
 					useWaist = true,
 				}
+			end
+		elseif activeStyle == "katana" and (not swingAnim) and heldTool and heldTool:GetAttribute("KatanaDrawn") ~= true then
+			-- Katana stays cleanly sheathed at the left waist while idle/walking/running: release stiff tool-hold arm so arms swing naturally!
+			target = nil
+			local humAnim = char:FindFirstChildOfClass("Humanoid")
+			local animator = humAnim and humAnim:FindFirstChildOfClass("Animator")
+			if animator then
+				for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do
+					local tn = string.lower(tr.Name or "")
+					if string.find(tn, "toolnone", 1, true) then
+						tr:Stop(0.05)
+					end
+				end
 			end
 		elseif activeStyle then
 			target = computeIdlePose(activeStyle, t)
@@ -3789,3 +5031,1226 @@ RunService.Stepped:Connect(function()
 		end
 	end
 end)
+
+-- =========================================================================
+-- OWNER-ONLY VISUAL ADMIN STUDIO (3D ViewportFrame & Illustrated Icon Cards!)
+-- Strictly locked to verified Owner (IsOwnerAdmin == true)
+-- =========================================================================
+local adminUiBuilt = false
+local function setupOwnerAdminUI()
+	if adminUiBuilt or player:GetAttribute("IsOwnerAdmin") ~= true then
+		return
+	end
+	adminUiBuilt = true
+
+	-- Forward modern TextChatService slash/bang commands directly to Server Admin handler
+	pcall(function()
+		local TextChatService = game:GetService("TextChatService")
+		TextChatService.SendingMessage:Connect(function(msg)
+			local txt = msg and msg.Text or ""
+			local first = string.sub(txt, 1, 1)
+			if first == "/" or first == "!" then
+				adminCommandEvent:FireServer(txt)
+			end
+		end)
+	end)
+
+	-- Sleek top-left Command pill button with drawn emblem
+	local adminToggleBtn = make("TextButton", {
+		Name = "OwnerCommandToggle",
+		Size = UDim2.fromOffset(116, 32),
+		Position = UDim2.new(0, 14, 0, 60),
+		BackgroundColor3 = Color3.fromRGB(86, 48, 152),
+		Text = "",
+		AutoButtonColor = true,
+		ZIndex = 18,
+	}, gui)
+	make("UICorner", { CornerRadius = UDim.new(0, 10) }, adminToggleBtn)
+	make("UIGradient", {
+		Rotation = 90,
+		Color = ColorSequence.new(Color3.fromRGB(122, 74, 214), Color3.fromRGB(68, 36, 128)),
+	}, adminToggleBtn)
+	addStroke(adminToggleBtn, Color3.fromRGB(186, 148, 255), 1.8)
+	-- Mini shield emblem
+	local pillDot = make("Frame", {
+		Size = UDim2.fromOffset(10, 10),
+		Position = UDim2.fromOffset(10, 11),
+		Rotation = 45,
+		BackgroundColor3 = Color3.fromRGB(255, 214, 78),
+		BorderSizePixel = 0,
+		ZIndex = 19,
+	}, adminToggleBtn)
+	make("UICorner", { CornerRadius = UDim.new(0, 2) }, pillDot)
+	makeLabel({
+		Size = UDim2.new(1, -28, 1, 0),
+		Position = UDim2.fromOffset(25, 0),
+		Text = "Command",
+		TextSize = 15,
+		TextColor3 = Color3.fromRGB(248, 244, 255),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 19,
+	}, adminToggleBtn)
+
+	-- Main Modern Glass Admin Studio Window
+	local adminPanel = make("Frame", {
+		Name = "OwnerAdminPanel",
+		Size = UDim2.fromOffset(670, 480),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(16, 18, 26),
+		BackgroundTransparency = 0.03,
+		Visible = false,
+		ClipsDescendants = true,
+		ZIndex = 24,
+	}, gui)
+	attachResponsiveScale(adminPanel, 0.52, 660)
+	make("UICorner", { CornerRadius = UDim.new(0, 14) }, adminPanel)
+	make("UIGradient", {
+		Rotation = 135,
+		Color = ColorSequence.new(Color3.fromRGB(24, 26, 38), Color3.fromRGB(12, 14, 22)),
+	}, adminPanel)
+	addStroke(adminPanel, Color3.fromRGB(134, 92, 232), 2.5)
+
+	-- Top Header Banner
+	local aHeader = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 52),
+		BackgroundColor3 = Color3.fromRGB(24, 22, 40),
+		BorderSizePixel = 0,
+		ZIndex = 25,
+	}, adminPanel)
+	make("UIGradient", {
+		Rotation = 0,
+		Color = ColorSequence.new(Color3.fromRGB(58, 34, 108), Color3.fromRGB(24, 26, 42)),
+	}, aHeader)
+	make("Frame", {
+		Size = UDim2.new(1, 0, 0, 2),
+		Position = UDim2.new(0, 0, 1, -2),
+		BackgroundColor3 = Color3.fromRGB(134, 92, 232),
+		BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+		ZIndex = 26,
+	}, aHeader)
+
+	local headerBadge = make("Frame", {
+		Size = UDim2.fromOffset(32, 32),
+		Position = UDim2.fromOffset(14, 10),
+		BackgroundColor3 = Color3.fromRGB(126, 78, 224),
+		ZIndex = 26,
+	}, aHeader)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, headerBadge)
+	make("Frame", {
+		Size = UDim2.fromOffset(14, 14),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Rotation = 45,
+		BackgroundColor3 = Color3.fromRGB(255, 218, 86),
+		BorderSizePixel = 0,
+		ZIndex = 27,
+	}, headerBadge)
+
+	makeLabel({
+		Size = UDim2.fromOffset(220, 24),
+		Position = UDim2.fromOffset(54, 6),
+		Text = "COMMAND",
+		TextSize = 20,
+		TextColor3 = Color3.fromRGB(244, 238, 255),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 26,
+	}, aHeader)
+	makeLabel({
+		Size = UDim2.fromOffset(260, 16),
+		Position = UDim2.fromOffset(54, 29),
+		Text = "Owner Console  |  " .. player.Name,
+		TextSize = 12,
+		TextColor3 = Color3.fromRGB(178, 168, 214),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 26,
+	}, aHeader)
+
+	-- Inline Command Box inside Header right-center
+	local cmdBox = make("TextBox", {
+		Size = UDim2.fromOffset(240, 32),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -118, 0.5, 0),
+		BackgroundColor3 = Color3.fromRGB(18, 20, 30),
+		TextColor3 = Color3.new(1, 1, 1),
+		PlaceholderText = "/fly, /tp Cabin, /give Pistol...",
+		PlaceholderColor3 = Color3.fromRGB(134, 140, 162),
+		Font = Enum.Font.FredokaOne,
+		TextSize = 13,
+		Text = "",
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 26,
+	}, aHeader)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, cmdBox)
+	addStroke(cmdBox, Color3.fromRGB(88, 76, 138), 1.6)
+	make("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 8) }, cmdBox)
+
+	local runBtn = make("TextButton", {
+		Size = UDim2.fromOffset(56, 32),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -54, 0.5, 0),
+		BackgroundColor3 = Color3.fromRGB(64, 178, 102),
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.FredokaOne,
+		TextSize = 14,
+		Text = "Run",
+		ZIndex = 26,
+	}, aHeader)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, runBtn)
+	addStroke(runBtn, Color3.new(0, 0, 0), 1.8)
+
+	local aClose = make("TextButton", {
+		Size = UDim2.fromOffset(32, 32),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -14, 0.5, 0),
+		BackgroundColor3 = Color3.fromRGB(214, 48, 56),
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.FredokaOne,
+		TextSize = 18,
+		Text = "X",
+		ZIndex = 26,
+	}, aHeader)
+	make("UICorner", { CornerRadius = UDim.new(0, 8) }, aClose)
+	addStroke(aClose, Color3.new(0, 0, 0), 1.8)
+
+	local function submitAdminBox()
+		local txt = cmdBox.Text
+		if txt and txt ~= "" then
+			adminCommandEvent:FireServer(txt)
+			cmdBox.Text = ""
+		end
+	end
+	runBtn.MouseButton1Click:Connect(submitAdminBox)
+	cmdBox.FocusLost:Connect(function(enterPressed)
+		if enterPressed then
+			submitAdminBox()
+		end
+	end)
+
+	-- Left Sidebar Navigation
+	local sidebar = make("Frame", {
+		Size = UDim2.new(0, 128, 1, -52),
+		Position = UDim2.fromOffset(0, 52),
+		BackgroundColor3 = Color3.fromRGB(18, 20, 30),
+		BorderSizePixel = 0,
+		ZIndex = 25,
+	}, adminPanel)
+	make("Frame", {
+		Size = UDim2.new(0, 1, 1, 0),
+		Position = UDim2.new(1, -1, 0, 0),
+		BackgroundColor3 = Color3.fromRGB(58, 52, 86),
+		BorderSizePixel = 0,
+		ZIndex = 26,
+	}, sidebar)
+	make("UIPadding", { PaddingTop = UDim.new(0, 12), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, sidebar)
+	make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, sidebar)
+
+	-- Right Content Area
+	local contentArea = make("Frame", {
+		Size = UDim2.new(1, -130, 1, -54),
+		Position = UDim2.fromOffset(130, 54),
+		BackgroundTransparency = 1,
+		ZIndex = 25,
+	}, adminPanel)
+
+	-- ===== 3D ViewportFrame Mini-Model Icon Renderer for Items, Zombies & Landmarks =====
+	local function addMiniPart(parent, size, cf, col, mat, shape)
+		local p = Instance.new("Part")
+		if shape then p.Shape = shape end
+		p.Anchored = true
+		p.CanCollide = false
+		p.CastShadow = false
+		p.Size = size
+		p.CFrame = cf
+		p.Color = col
+		p.Material = mat or Enum.Material.SmoothPlastic
+		p.Parent = parent
+		return p
+	end
+
+	local function addMiniWedge(parent, size, cf, col, mat)
+		local p = Instance.new("WedgePart")
+		p.Anchored = true
+		p.CanCollide = false
+		p.CastShadow = false
+		p.Size = size
+		p.CFrame = cf
+		p.Color = col
+		p.Material = mat or Enum.Material.Wood
+		p.Parent = parent
+		return p
+	end
+
+	local function render3DCardIcon(parent, iconId)
+		local vp = make("ViewportFrame", {
+			Size = UDim2.new(1, -10, 0, 68),
+			Position = UDim2.fromOffset(5, 6),
+			BackgroundColor3 = Color3.fromRGB(16, 19, 28),
+			BackgroundTransparency = 0.25,
+			Ambient = Color3.fromRGB(224, 228, 240),
+			LightColor = Color3.fromRGB(255, 250, 242),
+			LightDirection = Vector3.new(-1, -1.2, -1.2),
+			ZIndex = 27,
+		}, parent)
+		make("UICorner", { CornerRadius = UDim.new(0, 8) }, vp)
+		local wm = Instance.new("WorldModel")
+		wm.Parent = vp
+		local cam = Instance.new("Camera")
+		cam.FieldOfView = 36
+		cam.Parent = vp
+		vp.CurrentCamera = cam
+
+		local m = Instance.new("Model")
+		m.Parent = wm
+		local woodD = Color3.fromRGB(88, 56, 30)
+		local woodM = Color3.fromRGB(132, 88, 48)
+		local steel = Color3.fromRGB(186, 194, 208)
+		local iron = Color3.fromRGB(54, 58, 66)
+		local gold = Color3.fromRGB(224, 182, 62)
+
+		if iconId == "Pistol" then
+			addMiniPart(m, Vector3.new(0.28, 0.80, 0.36), CFrame.new(0, -0.25, 0.36) * CFrame.Angles(math.rad(-14), 0, 0), Color3.fromRGB(42, 38, 36), Enum.Material.SmoothPlastic)
+			addMiniPart(m, Vector3.new(0.32, 0.28, 1.45), CFrame.new(0, 0.26, -0.08), Color3.fromRGB(34, 36, 42), Enum.Material.Metal)
+			addMiniPart(m, Vector3.new(0.28, 0.22, 1.32), CFrame.new(0, 0.08, -0.05), Color3.fromRGB(58, 62, 70), Enum.Material.Metal)
+			addMiniPart(m, Vector3.new(0.16, 0.16, 0.28), CFrame.new(0, 0.24, -0.84), Color3.fromRGB(22, 24, 28), Enum.Material.Metal)
+			cam.CFrame = CFrame.lookAt(Vector3.new(2.3, 0.7, 1.5), Vector3.new(0, 0.05, 0))
+		elseif iconId == "Shotgun" then
+			addMiniPart(m, Vector3.new(0.30, 0.48, 1.2), CFrame.new(0, -0.10, 1.15) * CFrame.Angles(math.rad(10), 0, 0), woodD, Enum.Material.Wood)
+			addMiniPart(m, Vector3.new(0.32, 0.40, 0.92), CFrame.new(0, 0.12, 0.16), iron, Enum.Material.Metal)
+			addMiniPart(m, Vector3.new(0.18, 0.18, 2.1), CFrame.new(0, 0.24, -1.2), Color3.fromRGB(34, 36, 42), Enum.Material.Metal)
+			addMiniPart(m, Vector3.new(0.28, 0.26, 0.76), CFrame.new(0, 0.04, -0.92), woodM, Enum.Material.Wood)
+			cam.CFrame = CFrame.lookAt(Vector3.new(3.8, 1.0, 2.2), Vector3.new(0, 0.1, -0.2))
+		elseif iconId == "Ammo" then
+			addMiniPart(m, Vector3.new(1.15, 0.72, 0.76), CFrame.new(0, -0.05, 0), Color3.fromRGB(64, 82, 52), Enum.Material.Metal)
+			addMiniPart(m, Vector3.new(1.18, 0.14, 0.78), CFrame.new(0, 0.02, 0), gold, Enum.Material.Metal)
+			for bi = -1, 1 do
+				addMiniPart(m, Vector3.new(0.42, 0.18, 0.18), CFrame.new(bi * 0.28, 0.46, 0) * CFrame.Angles(0, 0, math.rad(90)), gold, Enum.Material.Metal, Enum.PartType.Cylinder)
+				addMiniPart(m, Vector3.new(0.18, 0.16, 0.16), CFrame.new(bi * 0.28, 0.68, 0), Color3.fromRGB(204, 118, 62), Enum.Material.Metal, Enum.PartType.Ball)
+			end
+			cam.CFrame = CFrame.lookAt(Vector3.new(1.8, 1.25, 1.8), Vector3.new(0, 0.15, 0))
+		elseif iconId == "Mats" then
+			addMiniPart(m, Vector3.new(1.6, 0.30, 0.30), CFrame.new(-0.2, 0.15, 0.25) * CFrame.Angles(0, math.rad(28), math.rad(10)), woodM, Enum.Material.Wood, Enum.PartType.Cylinder)
+			addMiniPart(m, Vector3.new(0.75, 0.55, 0.68), CFrame.new(0.45, 0.0, 0.15), Color3.fromRGB(122, 128, 138), Enum.Material.Slate, Enum.PartType.Ball)
+			addMiniPart(m, Vector3.new(0.22, 0.72, 0.72), CFrame.new(0.05, 0.10, -0.35) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(154, 110, 62), Enum.Material.CorrodedMetal, Enum.PartType.Cylinder)
+			addMiniPart(m, Vector3.new(0.45, 0.45, 0.45), CFrame.new(-0.55, 0.05, -0.3), Color3.fromRGB(196, 36, 78), Enum.Material.SmoothPlastic, Enum.PartType.Ball)
+			cam.CFrame = CFrame.lookAt(Vector3.new(2.0, 1.4, 2.0), Vector3.new(0, 0.1, 0))
+		elseif iconId == "FullKit" then
+			addMiniPart(m, Vector3.new(1.4, 0.95, 1.0), CFrame.new(0, 0, 0), Color3.fromRGB(126, 86, 46), Enum.Material.WoodPlanks)
+			addMiniPart(m, Vector3.new(1.46, 0.18, 1.06), CFrame.new(0, 0.46, 0), woodD, Enum.Material.Wood)
+			addMiniPart(m, Vector3.new(0.24, 1.02, 1.08), CFrame.new(-0.42, 0.02, 0), gold, Enum.Material.Metal)
+			addMiniPart(m, Vector3.new(0.24, 1.02, 1.08), CFrame.new(0.42, 0.02, 0), gold, Enum.Material.Metal)
+			cam.CFrame = CFrame.lookAt(Vector3.new(2.2, 1.4, 2.2), Vector3.new(0, 0.05, 0))
+		elseif iconId == "StoneAxe" or iconId == "IronAxe" then
+			local hCol = (iconId == "IronAxe") and steel or Color3.fromRGB(132, 136, 144)
+			local hMat = (iconId == "IronAxe") and Enum.Material.Metal or Enum.Material.Slate
+			local r = CFrame.Angles(0, 0, math.rad(-26))
+			addMiniPart(m, Vector3.new(0.22, 2.8, 0.24), r, woodM, Enum.Material.Wood)
+			addMiniPart(m, Vector3.new(0.24, 0.85, 0.95), r * CFrame.new(0, 1.0, -0.45), hCol, hMat)
+			addMiniPart(m, Vector3.new(0.28, 0.46, 0.34), r * CFrame.new(0, 1.0, 0.2), iron, Enum.Material.Metal)
+			cam.CFrame = CFrame.lookAt(Vector3.new(3.4, 0.4, 1.4), Vector3.new(0, 0.15, 0))
+		elseif iconId == "IronSword" or iconId == "Katana" then
+			local isKat = (iconId == "Katana")
+			local r = CFrame.Angles(0, 0, math.rad(-32))
+			addMiniPart(m, Vector3.new(0.20, 0.95, 0.22), r * CFrame.new(0, -1.1, 0), isKat and Color3.fromRGB(154, 28, 36) or woodD, Enum.Material.Fabric)
+			addMiniPart(m, Vector3.new(0.48, 0.14, 0.88), r * CFrame.new(0, -0.58, 0), isKat and gold or iron, Enum.Material.Metal)
+			addMiniPart(m, Vector3.new(0.10, 2.6, 0.34), r * CFrame.new(0, 0.78, 0), isKat and Color3.fromRGB(234, 240, 248) or steel, Enum.Material.Metal)
+			cam.CFrame = CFrame.lookAt(Vector3.new(3.8, 0.3, 1.6), Vector3.new(0, 0.1, 0))
+		elseif iconId == "Flashlight" then
+			local r = CFrame.Angles(math.rad(-14), math.rad(38), math.rad(-18))
+			addMiniPart(m, Vector3.new(1.5, 0.40, 0.40), r * CFrame.Angles(0, math.rad(90), 0), iron, Enum.Material.Metal, Enum.PartType.Cylinder)
+			addMiniPart(m, Vector3.new(0.38, 0.62, 0.62), r * CFrame.new(0, 0, -0.72) * CFrame.Angles(0, math.rad(90), 0), Color3.fromRGB(36, 40, 48), Enum.Material.Metal, Enum.PartType.Cylinder)
+			addMiniPart(m, Vector3.new(0.10, 0.52, 0.52), r * CFrame.new(0, 0, -0.92) * CFrame.Angles(0, math.rad(90), 0), Color3.fromRGB(255, 244, 192), Enum.Material.Neon, Enum.PartType.Cylinder)
+			cam.CFrame = CFrame.lookAt(Vector3.new(1.9, 0.9, 2.0), Vector3.zero)
+		elseif iconId == "Medkit" then
+			addMiniPart(m, Vector3.new(1.4, 0.92, 0.64), CFrame.new(0, 0, 0), Color3.fromRGB(218, 42, 46), Enum.Material.SmoothPlastic)
+			addMiniPart(m, Vector3.new(0.56, 0.20, 0.16), CFrame.new(0, 0.56, 0), Color3.fromRGB(242, 242, 244), Enum.Material.Plastic)
+			addMiniPart(m, Vector3.new(0.48, 0.16, 0.08), CFrame.new(0, 0, 0.34), Color3.new(1, 1, 1), Enum.Material.SmoothPlastic)
+			addMiniPart(m, Vector3.new(0.16, 0.48, 0.08), CFrame.new(0, 0, 0.34), Color3.new(1, 1, 1), Enum.Material.SmoothPlastic)
+			cam.CFrame = CFrame.lookAt(Vector3.new(1.6, 0.95, 2.1), Vector3.new(0, 0.05, 0))
+		elseif iconId == "CraftingTable" then
+			addMiniPart(m, Vector3.new(2.0, 0.26, 1.3), CFrame.new(0, 0.62, 0), woodM, Enum.Material.WoodPlanks)
+			for _, lx in ipairs({ -0.8, 0.8 }) do
+				for _, lz in ipairs({ -0.45, 0.45 }) do
+					addMiniPart(m, Vector3.new(0.22, 1.15, 0.22), CFrame.new(lx, 0, lz), woodD, Enum.Material.Wood)
+				end
+			end
+			addMiniPart(m, Vector3.new(0.26, 0.36, 0.26), CFrame.new(0.68, 0.92, -0.35), Color3.fromRGB(255, 204, 112), Enum.Material.Neon)
+			cam.CFrame = CFrame.lookAt(Vector3.new(2.7, 1.8, 2.7), Vector3.new(0, 0.25, 0))
+		elseif iconId == "Campfire" then
+			for s = 1, 8 do
+				local a = (s / 8) * math.pi * 2
+				addMiniPart(m, Vector3.new(0.45, 0.34, 0.42), CFrame.new(math.cos(a) * 0.92, 0.16, math.sin(a) * 0.92) * CFrame.Angles(0, a, 0), Color3.fromRGB(88, 92, 100), Enum.Material.Slate)
+			end
+			addMiniPart(m, Vector3.new(1.3, 0.26, 0.26), CFrame.new(0, 0.22, 0) * CFrame.Angles(0, 0.5, 0.2), woodD, Enum.Material.Wood, Enum.PartType.Cylinder)
+			addMiniPart(m, Vector3.new(1.3, 0.26, 0.26), CFrame.new(0, 0.24, 0) * CFrame.Angles(0, -0.9, 0.2), woodD, Enum.Material.Wood, Enum.PartType.Cylinder)
+			addMiniPart(m, Vector3.new(0.85, 0.95, 0.85), CFrame.new(0, 0.56, 0), Color3.fromRGB(255, 138, 38), Enum.Material.Neon, Enum.PartType.Ball)
+			cam.CFrame = CFrame.lookAt(Vector3.new(2.4, 1.7, 2.4), Vector3.new(0, 0.35, 0))
+		elseif iconId == "WoodHouse" or iconId == "StoneHouse" or iconId == "IronHouse" then
+			local wCol = (iconId == "StoneHouse") and Color3.fromRGB(118, 122, 130) or ((iconId == "IronHouse") and Color3.fromRGB(72, 80, 92) or woodM)
+			local rCol = (iconId == "StoneHouse") and Color3.fromRGB(72, 76, 86) or ((iconId == "IronHouse") and Color3.fromRGB(48, 54, 64) or woodD)
+			addMiniPart(m, Vector3.new(1.6, 1.05, 1.6), CFrame.new(0, 0, 0), wCol, Enum.Material.WoodPlanks)
+			addMiniWedge(m, Vector3.new(1.85, 0.72, 0.96), CFrame.new(-0.48, 0.86, 0) * CFrame.Angles(0, math.rad(90), 0), rCol, Enum.Material.Wood)
+			addMiniWedge(m, Vector3.new(1.85, 0.72, 0.96), CFrame.new(0.48, 0.86, 0) * CFrame.Angles(0, math.rad(-90), 0), rCol, Enum.Material.Wood)
+			addMiniPart(m, Vector3.new(0.42, 0.68, 0.08), CFrame.new(0, -0.16, 0.82), Color3.fromRGB(64, 40, 24), Enum.Material.Wood)
+			addMiniPart(m, Vector3.new(0.08, 0.42, 0.46), CFrame.new(0.82, 0.08, 0), Color3.fromRGB(255, 214, 124), Enum.Material.Neon)
+			cam.CFrame = CFrame.lookAt(Vector3.new(2.9, 1.85, 2.9), Vector3.new(0, 0.25, 0))
+		elseif iconId == "WoodFence" then
+			for i = -2, 2 do
+				addMiniPart(m, Vector3.new(0.26, 1.55, 0.22), CFrame.new(i * 0.42, 0.1, 0), woodM, Enum.Material.Wood)
+			end
+			addMiniPart(m, Vector3.new(2.1, 0.22, 0.14), CFrame.new(0, -0.25, 0.14), woodD, Enum.Material.Wood)
+			addMiniPart(m, Vector3.new(2.1, 0.22, 0.14), CFrame.new(0, 0.42, 0.14), woodD, Enum.Material.Wood)
+			cam.CFrame = CFrame.lookAt(Vector3.new(2.2, 1.1, 2.7), Vector3.new(0, 0.1, 0))
+		elseif iconId == "Walker" or iconId == "Runner" or iconId == "Brute" or iconId == "Boss50" or iconId == "Boss100" then
+			local skin = (iconId == "Walker" and Color3.fromRGB(82, 102, 76))
+				or (iconId == "Runner" and Color3.fromRGB(152, 140, 142))
+				or (iconId == "Brute" and Color3.fromRGB(64, 52, 54))
+				or (iconId == "Boss50" and Color3.fromRGB(212, 202, 180))
+				or Color3.fromRGB(36, 18, 22)
+			local eye = (iconId == "Walker" and Color3.fromRGB(186, 255, 110))
+				or (iconId == "Runner" and Color3.fromRGB(255, 42, 48))
+				or (iconId == "Brute" and Color3.fromRGB(255, 132, 32))
+				or (iconId == "Boss50" and Color3.fromRGB(235, 58, 255))
+				or Color3.fromRGB(255, 34, 28)
+			addMiniPart(m, Vector3.new(1.15, 1.15, 1.15), CFrame.new(0, 0.15, 0), skin, Enum.Material.Slate)
+			addMiniPart(m, Vector3.new(1.5, 0.72, 0.8), CFrame.new(0, -0.72, 0), Color3.fromRGB(30, 32, 36), Enum.Material.Slate)
+			for _, ex in ipairs({ -0.26, 0.26 }) do
+				addMiniPart(m, Vector3.new(0.28, 0.24, 0.12), CFrame.new(ex, 0.28, 0.56), Color3.fromRGB(10, 8, 10), Enum.Material.SmoothPlastic)
+				addMiniPart(m, Vector3.new(0.14, 0.11, 0.10), CFrame.new(ex, 0.28, 0.60), eye, Enum.Material.Neon)
+			end
+			addMiniPart(m, Vector3.new(0.56, 0.24, 0.12), CFrame.new(0, -0.16, 0.56), Color3.fromRGB(24, 4, 8), Enum.Material.SmoothPlastic)
+			if iconId == "Boss50" then
+				for _, sd in ipairs({ -1, 1 }) do
+					addMiniPart(m, Vector3.new(0.14, 1.1, 0.14), CFrame.new(sd * 0.45, 0.95, 0) * CFrame.Angles(0, 0, math.rad(-sd * 28)), skin, Enum.Material.Wood)
+					addMiniPart(m, Vector3.new(0.10, 0.65, 0.10), CFrame.new(sd * 0.75, 1.15, 0.1) * CFrame.Angles(0, 0, math.rad(-sd * 56)), Color3.fromRGB(220, 32, 44), Enum.Material.Neon)
+				end
+			elseif iconId == "Boss100" then
+				for i = -2, 2 do
+					addMiniPart(m, Vector3.new(0.14, 0.78 - math.abs(i) * 0.1, 0.14), CFrame.new(i * 0.22, 0.92, 0) * CFrame.Angles(0, 0, math.rad(-i * 22)), Color3.fromRGB(215, 28, 32), Enum.Material.Neon)
+				end
+			elseif iconId == "Brute" then
+				addMiniPart(m, Vector3.new(0.36, 0.36, 0.36), CFrame.new(0.62, -0.42, 0.32), Color3.fromRGB(255, 126, 28), Enum.Material.Neon, Enum.PartType.Ball)
+			end
+			cam.CFrame = CFrame.lookAt(Vector3.new(0.65, 0.35, 2.85), Vector3.new(0, 0.15, 0))
+		end
+		return vp
+	end
+
+	-- Illustrated 2D Vector Emblem Renderer for Weather, Time, Player Buffs & Teleports!
+	local function renderIllustratedIcon(parent, styleId)
+		local box = make("Frame", {
+			Size = UDim2.new(1, -10, 0, 68),
+			Position = UDim2.fromOffset(5, 6),
+			BackgroundColor3 = Color3.fromRGB(18, 22, 34),
+			ClipsDescendants = true,
+			ZIndex = 27,
+		}, parent)
+		make("UICorner", { CornerRadius = UDim.new(0, 8) }, box)
+
+		local function dot(sz, pos, col, corner, rot)
+			local f = make("Frame", {
+				Size = sz,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = pos,
+				Rotation = rot or 0,
+				BackgroundColor3 = col,
+				BorderSizePixel = 0,
+				ZIndex = 28,
+			}, box)
+			if corner then make("UICorner", { CornerRadius = UDim.new(corner, 0) }, f) end
+			return f
+		end
+
+		if styleId == "Sunny" or styleId == "Day" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(56, 126, 206), Color3.fromRGB(118, 178, 232)) }, box)
+			dot(UDim2.fromOffset(38, 38), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(255, 214, 72), 1)
+			dot(UDim2.fromOffset(26, 26), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(255, 244, 168), 1)
+		elseif styleId == "Rainy" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(32, 46, 68), Color3.fromRGB(18, 28, 44)) }, box)
+			dot(UDim2.fromOffset(30, 22), UDim2.fromScale(0.42, 0.36), Color3.fromRGB(134, 152, 172), 1)
+			dot(UDim2.fromOffset(28, 20), UDim2.fromScale(0.60, 0.40), Color3.fromRGB(112, 132, 154), 1)
+			for rx = 0.28, 0.72, 0.14 do
+				dot(UDim2.fromOffset(3, 14), UDim2.fromScale(rx, 0.72), Color3.fromRGB(112, 194, 255), 1, 16)
+			end
+		elseif styleId == "Foggy" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(96, 112, 118), Color3.fromRGB(52, 64, 70)) }, box)
+			dot(UDim2.fromOffset(66, 9), UDim2.fromScale(0.48, 0.32), Color3.fromRGB(214, 226, 228), 1)
+			dot(UDim2.fromOffset(74, 9), UDim2.fromScale(0.54, 0.52), Color3.fromRGB(190, 204, 208), 1)
+			dot(UDim2.fromOffset(58, 9), UDim2.fromScale(0.44, 0.72), Color3.fromRGB(168, 184, 188), 1)
+		elseif styleId == "Overcast" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(54, 62, 76), Color3.fromRGB(30, 36, 46)) }, box)
+			dot(UDim2.fromOffset(36, 24), UDim2.fromScale(0.42, 0.48), Color3.fromRGB(112, 122, 138), 1)
+			dot(UDim2.fromOffset(34, 22), UDim2.fromScale(0.62, 0.54), Color3.fromRGB(92, 102, 118), 1)
+		elseif styleId == "Dusk" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(118, 44, 62), Color3.fromRGB(224, 118, 54)) }, box)
+			dot(UDim2.fromOffset(34, 34), UDim2.fromScale(0.5, 0.64), Color3.fromRGB(255, 198, 92), 1)
+			dot(UDim2.new(1, 0, 0.32, 0), UDim2.fromScale(0.5, 0.86), Color3.fromRGB(28, 18, 28))
+		elseif styleId == "Night" or styleId == "BossNight" then
+			local topC = (styleId == "BossNight") and Color3.fromRGB(64, 18, 76) or Color3.fromRGB(14, 20, 42)
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(topC, Color3.fromRGB(8, 10, 20)) }, box)
+			local mCol = (styleId == "BossNight") and Color3.fromRGB(238, 72, 92) or Color3.fromRGB(228, 236, 255)
+			dot(UDim2.fromOffset(32, 32), UDim2.fromScale(0.52, 0.5), mCol, 1)
+			dot(UDim2.fromOffset(26, 26), UDim2.fromScale(0.60, 0.44), topC, 1)
+			dot(UDim2.fromOffset(4, 4), UDim2.fromScale(0.22, 0.28), Color3.new(1, 1, 1), 1)
+			dot(UDim2.fromOffset(3, 3), UDim2.fromScale(0.80, 0.72), Color3.new(1, 1, 1), 1)
+		elseif styleId == "God" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(84, 40, 148), Color3.fromRGB(36, 18, 68)) }, box)
+			dot(UDim2.fromOffset(32, 36), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(255, 214, 72), 0.25)
+			dot(UDim2.fromOffset(22, 26), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(146, 92, 246), 0.22)
+		elseif styleId == "Heal" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(32, 86, 52), Color3.fromRGB(16, 46, 28)) }, box)
+			dot(UDim2.fromOffset(34, 12), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(82, 236, 122), 0.2)
+			dot(UDim2.fromOffset(12, 34), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(82, 236, 122), 0.2)
+		elseif styleId == "Speed" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(36, 78, 128), Color3.fromRGB(18, 38, 68)) }, box)
+			dot(UDim2.fromOffset(10, 22), UDim2.fromScale(0.54, 0.36), Color3.fromRGB(255, 224, 58), 0.1, 24)
+			dot(UDim2.fromOffset(22, 8), UDim2.fromScale(0.50, 0.50), Color3.fromRGB(255, 224, 58), 0.1, 0)
+			dot(UDim2.fromOffset(10, 22), UDim2.fromScale(0.46, 0.64), Color3.fromRGB(255, 224, 58), 0.1, 24)
+		elseif styleId == "Ending" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(36, 96, 114), Color3.fromRGB(16, 44, 58)) }, box)
+			dot(UDim2.fromOffset(40, 28), UDim2.fromScale(0.5, 0.52), Color3.fromRGB(92, 255, 168), 0.15)
+			dot(UDim2.fromOffset(24, 6), UDim2.fromScale(0.5, 0.44), Color3.fromRGB(20, 48, 38), 0.2)
+			dot(UDim2.fromOffset(16, 6), UDim2.fromScale(0.44, 0.60), Color3.fromRGB(20, 48, 38), 0.2)
+		elseif styleId == "Fly" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(48, 126, 214), Color3.fromRGB(24, 56, 118)) }, box)
+			dot(UDim2.fromOffset(30, 10), UDim2.fromScale(0.32, 0.44), Color3.fromRGB(255, 228, 108), 0.5, -24)
+			dot(UDim2.fromOffset(30, 10), UDim2.fromScale(0.68, 0.44), Color3.fromRGB(255, 228, 108), 0.5, 24)
+			dot(UDim2.fromOffset(22, 8), UDim2.fromScale(0.36, 0.58), Color3.fromRGB(255, 244, 186), 0.5, -18)
+			dot(UDim2.fromOffset(22, 8), UDim2.fromScale(0.64, 0.58), Color3.fromRGB(255, 244, 186), 0.5, 18)
+			dot(UDim2.fromOffset(10, 18), UDim2.fromScale(0.5, 0.54), Color3.fromRGB(255, 214, 72), 0.5)
+		elseif styleId == "ClickTP" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(26, 98, 128), Color3.fromRGB(14, 42, 68)) }, box)
+			dot(UDim2.fromOffset(42, 42), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(82, 232, 255), 1)
+			dot(UDim2.fromOffset(30, 30), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(18, 58, 84), 1)
+			dot(UDim2.fromOffset(14, 14), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(168, 248, 255), 1)
+		elseif styleId == "KillAll" then
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(122, 24, 30), Color3.fromRGB(54, 12, 16)) }, box)
+			dot(UDim2.fromOffset(38, 9), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(255, 92, 96), 0.3, 45)
+			dot(UDim2.fromOffset(38, 9), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(255, 92, 96), 0.3, -45)
+		else
+			-- Pin/Compass Teleport Emblem
+			make("UIGradient", { Rotation = 90, Color = ColorSequence.new(Color3.fromRGB(32, 74, 82), Color3.fromRGB(16, 36, 44)) }, box)
+			dot(UDim2.fromOffset(26, 26), UDim2.fromScale(0.5, 0.42), Color3.fromRGB(98, 226, 214), 1)
+			dot(UDim2.fromOffset(14, 14), UDim2.fromScale(0.5, 0.64), Color3.fromRGB(98, 226, 214), 0.1, 45)
+			dot(UDim2.fromOffset(10, 10), UDim2.fromScale(0.5, 0.42), Color3.fromRGB(18, 40, 48), 1)
+		end
+		return box
+	end
+
+	-- Card Builder (Visual Icon Card with hover glow, accent border & optional corner badge!)
+	local function createVisualAdminCard(parent, def, idx)
+		local accent = def.accent or Color3.fromRGB(118, 96, 196)
+		local card = make("TextButton", {
+			Name = "Card_" .. def.label,
+			BackgroundColor3 = Color3.fromRGB(26, 30, 44),
+			Text = "",
+			AutoButtonColor = false,
+			LayoutOrder = idx,
+			ZIndex = 26,
+		}, parent)
+		make("UICorner", { CornerRadius = UDim.new(0, 10) }, card)
+		local stroke = addStroke(card, accent, 1.8)
+
+		if def.icon3D then
+			render3DCardIcon(card, def.icon3D)
+		else
+			renderIllustratedIcon(card, def.icon2D or "Teleport")
+		end
+
+		local badgeLbl = nil
+		if def.badge then
+			badgeLbl = make("TextLabel", {
+				Size = UDim2.fromOffset(44, 17),
+				AnchorPoint = Vector2.new(1, 0),
+				Position = UDim2.new(1, -8, 0, 9),
+				BackgroundColor3 = accent,
+				BackgroundTransparency = 0.12,
+				Font = Enum.Font.FredokaOne,
+				TextSize = 11,
+				TextColor3 = Color3.new(1, 1, 1),
+				Text = def.badge,
+				ZIndex = 30,
+			}, card)
+			make("UICorner", { CornerRadius = UDim.new(0, 5) }, badgeLbl)
+		end
+
+		makeLabel({
+			Size = UDim2.new(1, -8, 0, 26),
+			Position = UDim2.new(0, 4, 1, -29),
+			Text = def.label,
+			TextSize = 13,
+			TextColor3 = Color3.fromRGB(242, 244, 252),
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			ZIndex = 28,
+		}, card)
+
+		card.MouseEnter:Connect(function()
+			card.BackgroundColor3 = Color3.fromRGB(38, 44, 64)
+			stroke.Thickness = 2.6
+		end)
+		card.MouseLeave:Connect(function()
+			card.BackgroundColor3 = Color3.fromRGB(26, 30, 44)
+			stroke.Thickness = 1.8
+		end)
+		card.MouseButton1Click:Connect(function()
+			if def.onClick then
+				def.onClick()
+			elseif def.cmd then
+				adminCommandEvent:FireServer(def.cmd)
+			end
+		end)
+		return card, badgeLbl
+	end
+
+	-- Create 4 Tabbed Pages
+	local pages = {}
+	local tabButtons = {}
+	local activeTabId = "Items"
+
+	local function createTabPage(id)
+		local scroll = make("ScrollingFrame", {
+			Name = "Page_" .. id,
+			Size = UDim2.new(1, -16, 1, -16),
+			Position = UDim2.fromOffset(8, 8),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ScrollBarThickness = 5,
+			Visible = (id == activeTabId),
+			ZIndex = 25,
+		}, contentArea)
+		make("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 12), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, scroll)
+		pages[id] = scroll
+		return scroll
+	end
+
+	local function makeCardGrid(parent, order)
+		local grid = make("Frame", {
+			Size = UDim2.new(1, -4, 0, 120),
+			BackgroundTransparency = 1,
+			LayoutOrder = order or 1,
+			ZIndex = 26,
+		}, parent)
+		local gl = make("UIGridLayout", {
+			CellSize = UDim2.fromOffset(118, 108),
+			CellPadding = UDim2.fromOffset(9, 9),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}, grid)
+		local function syncGridHeight()
+			grid.Size = UDim2.new(1, -4, 0, math.max(112, gl.AbsoluteContentSize.Y + 6))
+		end
+		gl:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncGridHeight)
+		task.defer(syncGridHeight)
+		return grid
+	end
+
+	local function selectTab(id)
+		activeTabId = id
+		for tid, pg in pairs(pages) do
+			pg.Visible = (tid == id)
+		end
+		for tid, tb in pairs(tabButtons) do
+			local on = (tid == id)
+			tb.btn.BackgroundColor3 = on and Color3.fromRGB(86, 52, 156) or Color3.fromRGB(26, 28, 42)
+			tb.bar.Visible = on
+			tb.lbl.TextColor3 = on and Color3.new(1, 1, 1) or Color3.fromRGB(174, 180, 202)
+		end
+	end
+
+	local TAB_DEFS = {
+		{ id = "Items",    label = "Items",    col = Color3.fromRGB(82, 214, 126) },
+		{ id = "Zombies",  label = "Zombies",  col = Color3.fromRGB(242, 76, 82) },
+		{ id = "World",    label = "World",    col = Color3.fromRGB(108, 194, 255) },
+		{ id = "Player",   label = "Player",   col = Color3.fromRGB(206, 146, 255) },
+		{ id = "Teleport", label = "Teleport", col = Color3.fromRGB(78, 232, 218) },
+	}
+	for idx, td in ipairs(TAB_DEFS) do
+		local btn = make("TextButton", {
+			Size = UDim2.new(1, 0, 0, 40),
+			BackgroundColor3 = (td.id == activeTabId) and Color3.fromRGB(86, 52, 156) or Color3.fromRGB(26, 28, 42),
+			Text = "",
+			AutoButtonColor = false,
+			LayoutOrder = idx,
+			ZIndex = 26,
+		}, sidebar)
+		make("UICorner", { CornerRadius = UDim.new(0, 9) }, btn)
+		local bar = make("Frame", {
+			Size = UDim2.new(0, 4, 0, 22),
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 4, 0.5, 0),
+			BackgroundColor3 = td.col,
+			BorderSizePixel = 0,
+			Visible = (td.id == activeTabId),
+			ZIndex = 27,
+		}, btn)
+		make("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
+		local dot = make("Frame", {
+			Size = UDim2.fromOffset(10, 10),
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 15, 0.5, 0),
+			Rotation = 45,
+			BackgroundColor3 = td.col,
+			BorderSizePixel = 0,
+			ZIndex = 27,
+		}, btn)
+		make("UICorner", { CornerRadius = UDim.new(0, 2) }, dot)
+		local lbl = makeLabel({
+			Size = UDim2.new(1, -34, 1, 0),
+			Position = UDim2.fromOffset(32, 0),
+			Text = td.label,
+			TextSize = 15,
+			TextColor3 = (td.id == activeTabId) and Color3.new(1, 1, 1) or Color3.fromRGB(174, 180, 202),
+			TextXAlignment = Enum.TextXAlignment.Left,
+			ZIndex = 27,
+		}, btn)
+		tabButtons[td.id] = { btn = btn, bar = bar, lbl = lbl }
+		btn.MouseButton1Click:Connect(function()
+			selectTab(td.id)
+		end)
+	end
+
+	-- ===== TAB 1: ITEMS (3D Visual Cards!) =====
+	local itemsPage = createTabPage("Items")
+	local itemsGrid = makeCardGrid(itemsPage, 1)
+	local ITEM_CARDS = {
+		{ label = "Full Test Kit",  cmd = "/give all",           icon3D = "FullKit",       badge = "KIT",  accent = Color3.fromRGB(72, 206, 114) },
+		{ label = "Pistol",         cmd = "/give Pistol",        icon3D = "Pistol",        badge = "500",  accent = Color3.fromRGB(238, 178, 62) },
+		{ label = "Shotgun",        cmd = "/give Shotgun",       icon3D = "Shotgun",       badge = "500",  accent = Color3.fromRGB(238, 134, 52) },
+		{ label = "Ammo (+60)",     cmd = "/ammo 60",            icon3D = "Ammo",          badge = "+60",  accent = Color3.fromRGB(218, 184, 62) },
+		{ label = "Materials",      cmd = "/mats 50",            icon3D = "Mats",          badge = "+50",  accent = Color3.fromRGB(168, 124, 72) },
+		{ label = "Stone Axe",      cmd = "/give StoneAxe",      icon3D = "StoneAxe",      accent = Color3.fromRGB(142, 152, 168) },
+		{ label = "Iron Axe",       cmd = "/give IronAxe",       icon3D = "IronAxe",       accent = Color3.fromRGB(162, 198, 224) },
+		{ label = "Iron Sword",     cmd = "/give IronSword",     icon3D = "IronSword",     accent = Color3.fromRGB(172, 204, 232) },
+		{ label = "Katana",         cmd = "/give Katana",        icon3D = "Katana",        badge = "PRO",  accent = Color3.fromRGB(224, 72, 86) },
+		{ label = "Flashlight",     cmd = "/give Flashlight",    icon3D = "Flashlight",    accent = Color3.fromRGB(246, 214, 96) },
+		{ label = "Medkit",         cmd = "/give Medkit",        icon3D = "Medkit",        badge = "+75",  accent = Color3.fromRGB(232, 66, 72) },
+		{ label = "Craft Table",    cmd = "/give CraftingTable", icon3D = "CraftingTable", badge = "150",  accent = Color3.fromRGB(186, 134, 76) },
+		{ label = "Campfire",       cmd = "/give Campfire",      icon3D = "Campfire",      badge = "100",  accent = Color3.fromRGB(246, 128, 48) },
+		{ label = "Wood Fence",     cmd = "/give WoodFence",     icon3D = "WoodFence",     badge = "120",  accent = Color3.fromRGB(156, 108, 62) },
+		{ label = "Wood House",     cmd = "/give WoodHouse",     icon3D = "WoodHouse",     badge = "350",  accent = Color3.fromRGB(174, 118, 66) },
+		{ label = "Stone House",    cmd = "/give StoneHouse",    icon3D = "StoneHouse",    badge = "750",  accent = Color3.fromRGB(132, 144, 162) },
+		{ label = "Iron House",     cmd = "/give IronHouse",     icon3D = "IronHouse",     badge = "1500", accent = Color3.fromRGB(92, 118, 152) },
+	}
+	for i, def in ipairs(ITEM_CARDS) do
+		createVisualAdminCard(itemsGrid, def, i)
+	end
+
+	-- ===== TAB 2: ZOMBIES (3D Zombie Portrait Cards + x1/x3/x5 Selector!) =====
+	local zombiesPage = createTabPage("Zombies")
+	make("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, zombiesPage)
+	local spawnQty = 1
+	local qtyBar = make("Frame", {
+		Size = UDim2.new(1, -4, 0, 34),
+		BackgroundColor3 = Color3.fromRGB(24, 26, 38),
+		LayoutOrder = 1,
+		ZIndex = 26,
+	}, zombiesPage)
+	make("UICorner", { CornerRadius = UDim.new(0, 9) }, qtyBar)
+	makeLabel({
+		Size = UDim2.fromOffset(140, 34),
+		Position = UDim2.fromOffset(12, 0),
+		Text = "Spawn Count:",
+		TextSize = 14,
+		TextColor3 = Color3.fromRGB(218, 222, 238),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 27,
+	}, qtyBar)
+	local qtyBtns = {}
+	for qi, qVal in ipairs({ 1, 3, 5 }) do
+		local qb = make("TextButton", {
+			Size = UDim2.fromOffset(52, 24),
+			Position = UDim2.fromOffset(132 + (qi - 1) * 58, 5),
+			BackgroundColor3 = (qVal == 1) and Color3.fromRGB(214, 58, 64) or Color3.fromRGB(40, 44, 60),
+			TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.FredokaOne,
+			TextSize = 13,
+			Text = "x" .. tostring(qVal),
+			ZIndex = 27,
+		}, qtyBar)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, qb)
+		qtyBtns[qVal] = qb
+		qb.MouseButton1Click:Connect(function()
+			spawnQty = qVal
+			for v, b in pairs(qtyBtns) do
+				b.BackgroundColor3 = (v == qVal) and Color3.fromRGB(214, 58, 64) or Color3.fromRGB(40, 44, 60)
+			end
+		end)
+	end
+
+	local zGrid = makeCardGrid(zombiesPage, 2)
+	local ZOMBIE_CARDS = {
+		{ label = "Walker",       icon3D = "Walker",  badge = "100",  accent = Color3.fromRGB(118, 196, 86),  onClick = function() adminCommandEvent:FireServer("/spawn Walker " .. spawnQty) end },
+		{ label = "Runner",       icon3D = "Runner",  badge = "80",   accent = Color3.fromRGB(234, 72, 78),   onClick = function() adminCommandEvent:FireServer("/spawn Runner " .. spawnQty) end },
+		{ label = "Brute",        icon3D = "Brute",   badge = "260",  accent = Color3.fromRGB(242, 134, 48),  onClick = function() adminCommandEvent:FireServer("/spawn Brute " .. spawnQty) end },
+		{ label = "Stalker Lord", icon3D = "Boss50",  badge = "BOSS", accent = Color3.fromRGB(186, 66, 232),  onClick = function() adminCommandEvent:FireServer("/spawn Boss50 1") end },
+		{ label = "Nightmare",    icon3D = "Boss100", badge = "FINAL",accent = Color3.fromRGB(224, 34, 42),   onClick = function() adminCommandEvent:FireServer("/spawn Boss100 1") end },
+		{ label = "Kill All",     icon2D = "KillAll", badge = "CLR",  accent = Color3.fromRGB(216, 48, 56),   cmd = "/clear" },
+	}
+	for i, def in ipairs(ZOMBIE_CARDS) do
+		createVisualAdminCard(zGrid, def, i)
+	end
+
+	-- ===== TAB 3: WORLD (Illustrated Weather & Time Cards!) =====
+	local worldPage = createTabPage("World")
+	make("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, worldPage)
+	makeLabel({ Size = UDim2.new(1, -4, 0, 20), Text = "WEATHER", TextSize = 13, TextColor3 = Color3.fromRGB(148, 214, 255), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1, ZIndex = 26 }, worldPage)
+	local wGrid = makeCardGrid(worldPage, 2)
+	for i, def in ipairs({
+		{ label = "Sunny",    cmd = "/weather Sunny",    icon2D = "Sunny",    accent = Color3.fromRGB(242, 194, 62) },
+		{ label = "Rainy",    cmd = "/weather Rainy",    icon2D = "Rainy",    accent = Color3.fromRGB(72, 156, 236) },
+		{ label = "Foggy",    cmd = "/weather Foggy",    icon2D = "Foggy",    accent = Color3.fromRGB(154, 176, 180) },
+		{ label = "Overcast", cmd = "/weather Overcast", icon2D = "Overcast", accent = Color3.fromRGB(114, 126, 148) },
+	}) do
+		createVisualAdminCard(wGrid, def, i)
+	end
+
+	makeLabel({ Size = UDim2.new(1, -4, 0, 20), Text = "TIME & NIGHT SKIP", TextSize = 13, TextColor3 = Color3.fromRGB(255, 204, 114), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 3, ZIndex = 26 }, worldPage)
+	local tGrid = makeCardGrid(worldPage, 4)
+	for i, def in ipairs({
+		{ label = "Skip Day",    cmd = "/day",       icon2D = "Day",       accent = Color3.fromRGB(242, 198, 72) },
+		{ label = "Skip Dusk",   cmd = "/dusk",      icon2D = "Dusk",      accent = Color3.fromRGB(232, 114, 58) },
+		{ label = "Skip Night",  cmd = "/night",     icon2D = "Night",     accent = Color3.fromRGB(98, 108, 196) },
+		{ label = "Set Day 50",  cmd = "/setday 50", icon2D = "BossNight", badge = "50",  accent = Color3.fromRGB(178, 66, 224) },
+		{ label = "Set Day 100", cmd = "/setday 100",icon2D = "BossNight", badge = "100", accent = Color3.fromRGB(224, 42, 52) },
+	}) do
+		createVisualAdminCard(tGrid, def, i)
+	end
+
+	-- ===== TAB 4: PLAYER POWERS (Fly, God Mode, Heal, Speed, Ending Items) =====
+	local playerPage = createTabPage("Player")
+	make("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, playerPage)
+	makeLabel({ Size = UDim2.new(1, -4, 0, 20), Text = "PLAYER POWERS", TextSize = 13, TextColor3 = Color3.fromRGB(214, 168, 255), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1, ZIndex = 26 }, playerPage)
+	local pGrid = makeCardGrid(playerPage, 2)
+
+	local _, flyBadge = createVisualAdminCard(pGrid, { label = "Fly Mode", cmd = "/fly", icon2D = "Fly", badge = "OFF", accent = Color3.fromRGB(82, 188, 255) }, 1)
+	local _, godBadge = createVisualAdminCard(pGrid, { label = "God Mode", cmd = "/god", icon2D = "God", badge = "OFF", accent = Color3.fromRGB(154, 86, 242) }, 2)
+	local function syncGodBadge()
+		if godBadge then
+			local on = (player:GetAttribute("AdminGodMode") == true)
+			godBadge.Text = on and "ON" or "OFF"
+			godBadge.BackgroundColor3 = on and Color3.fromRGB(64, 204, 106) or Color3.fromRGB(98, 68, 146)
+		end
+	end
+	player:GetAttributeChangedSignal("AdminGodMode"):Connect(syncGodBadge)
+	syncGodBadge()
+
+	for i, def in ipairs({
+		{ label = "Full Heal",    cmd = "/heal",        icon2D = "Heal",   badge = "100%", accent = Color3.fromRGB(68, 208, 112) },
+		{ label = "Speed 2.5x",   cmd = "/speed 2.5",   icon2D = "Speed",  badge = "FAST", accent = Color3.fromRGB(78, 168, 246) },
+		{ label = "Speed 1x",     cmd = "/speed 1",     icon2D = "Speed",  badge = "NORM", accent = Color3.fromRGB(118, 134, 158) },
+		{ label = "Ending Items", cmd = "/endingitems", icon2D = "Ending", badge = "ALL",  accent = Color3.fromRGB(78, 224, 174) },
+	}) do
+		createVisualAdminCard(pGrid, def, i + 2)
+	end
+
+	-- ===== OWNER SMOOTH FLY ENGINE (PC: WASD + Space/E up + Shift/Q down | Mobile: Camera-Look + UP/DN buttons) =====
+	local flyMobileUp, flyMobileDown = false, false
+	local flyBtnUp, flyBtnDown
+	if UserInputService.TouchEnabled then
+		flyBtnUp = make("TextButton", {
+			Name = "MobileFlyUp",
+			Size = UDim2.fromOffset(66, 36),
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -18, 1, -210),
+			BackgroundColor3 = Color3.fromRGB(56, 148, 232),
+			TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.FredokaOne,
+			TextSize = 14,
+			Text = "FLY UP",
+			Visible = false,
+			ZIndex = 20,
+		}, gui)
+		make("UICorner", { CornerRadius = UDim.new(0, 10) }, flyBtnUp)
+		addStroke(flyBtnUp, Color3.new(0, 0, 0), 2)
+		flyBtnUp.MouseButton1Down:Connect(function() flyMobileUp = true end)
+		flyBtnUp.MouseButton1Up:Connect(function() flyMobileUp = false end)
+		flyBtnUp.MouseLeave:Connect(function() flyMobileUp = false end)
+
+		flyBtnDown = make("TextButton", {
+			Name = "MobileFlyDown",
+			Size = UDim2.fromOffset(66, 36),
+			AnchorPoint = Vector2.new(1, 1),
+			Position = UDim2.new(1, -18, 1, -166),
+			BackgroundColor3 = Color3.fromRGB(48, 86, 148),
+			TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.FredokaOne,
+			TextSize = 14,
+			Text = "FLY DN",
+			Visible = false,
+			ZIndex = 20,
+		}, gui)
+		make("UICorner", { CornerRadius = UDim.new(0, 10) }, flyBtnDown)
+		addStroke(flyBtnDown, Color3.new(0, 0, 0), 2)
+		flyBtnDown.MouseButton1Down:Connect(function() flyMobileDown = true end)
+		flyBtnDown.MouseButton1Up:Connect(function() flyMobileDown = false end)
+		flyBtnDown.MouseLeave:Connect(function() flyMobileDown = false end)
+	end
+
+	local flyConn = nil
+	local flyLV, flyAO, flyAtt = nil, nil, nil
+	local function stopFlyRuntime()
+		if flyConn then flyConn:Disconnect(); flyConn = nil end
+		if flyLV then flyLV:Destroy(); flyLV = nil end
+		if flyAO then flyAO:Destroy(); flyAO = nil end
+		if flyAtt then flyAtt:Destroy(); flyAtt = nil end
+		flyMobileUp, flyMobileDown = false, false
+		if flyBtnUp then flyBtnUp.Visible = false end
+		if flyBtnDown then flyBtnDown.Visible = false end
+		local ch = player.Character
+		local h = ch and ch:FindFirstChildOfClass("Humanoid")
+		if h then
+			h.PlatformStand = false
+		end
+	end
+
+	local function syncFlyState()
+		local on = (player:GetAttribute("AdminFly") == true)
+		if flyBadge then
+			flyBadge.Text = on and "ON" or "OFF"
+			flyBadge.BackgroundColor3 = on and Color3.fromRGB(64, 204, 106) or Color3.fromRGB(64, 106, 152)
+		end
+		stopFlyRuntime()
+		if not on then
+			return
+		end
+		local ch = player.Character
+		local r = ch and ch:FindFirstChild("HumanoidRootPart")
+		local h = ch and ch:FindFirstChildOfClass("Humanoid")
+		if not r or not h or h.Health <= 0 then
+			return
+		end
+		if flyBtnUp then flyBtnUp.Visible = true end
+		if flyBtnDown then flyBtnDown.Visible = true end
+
+		flyAtt = Instance.new("Attachment")
+		flyAtt.Name = "CommandFlyAtt"
+		flyAtt.Parent = r
+
+		flyLV = Instance.new("LinearVelocity")
+		flyLV.Attachment0 = flyAtt
+		flyLV.MaxForce = 1e6
+		flyLV.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+		flyLV.VectorVelocity = Vector3.zero
+		flyLV.Parent = r
+
+		flyAO = Instance.new("AlignOrientation")
+		flyAO.Mode = Enum.OrientationAlignmentMode.OneAttachment
+		flyAO.Attachment0 = flyAtt
+		flyAO.Responsiveness = 32
+		flyAO.MaxTorque = 1e6
+		flyAO.CFrame = r.CFrame
+		flyAO.Parent = r
+
+		h.PlatformStand = true
+		flyConn = RunService.RenderStepped:Connect(function()
+			if not ch.Parent or not r.Parent or h.Health <= 0 or ch:GetAttribute("Downed") or player:GetAttribute("AdminFly") ~= true then
+				stopFlyRuntime()
+				return
+			end
+			h.PlatformStand = true
+			local cam = workspace.CurrentCamera
+			local camCF = cam and cam.CFrame or r.CFrame
+			local flySpeed = tonumber(player:GetAttribute("AdminFlySpeed")) or 72
+			local moveVec = Vector3.zero
+			if not UserInputService:GetFocusedTextBox() then
+				if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVec += camCF.LookVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVec -= camCF.LookVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVec += camCF.RightVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveVec -= camCF.RightVector end
+				if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) or flyMobileUp then
+					moveVec += Vector3.new(0, 1, 0)
+				end
+				if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.Q) or flyMobileDown then
+					moveVec -= Vector3.new(0, 1, 0)
+				end
+			end
+			-- Support mobile thumbstick movement smoothly along camera look/right
+			if moveVec.Magnitude < 0.05 and h.MoveDirection.Magnitude > 0.05 then
+				local flatLook = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+				local flatRight = Vector3.new(camCF.RightVector.X, 0, camCF.RightVector.Z)
+				if flatLook.Magnitude > 0.01 and flatRight.Magnitude > 0.01 then
+					local fwdAmt = h.MoveDirection:Dot(flatLook.Unit)
+					local rightAmt = h.MoveDirection:Dot(flatRight.Unit)
+					moveVec = camCF.LookVector * fwdAmt + camCF.RightVector * rightAmt
+				end
+			end
+			if moveVec.Magnitude > 0.05 then
+				flyLV.VectorVelocity = moveVec.Unit * flySpeed
+			else
+				flyLV.VectorVelocity = Vector3.zero
+			end
+			local flatCamLook = Vector3.new(camCF.LookVector.X, 0, camCF.LookVector.Z)
+			if flatCamLook.Magnitude > 0.05 then
+				flyAO.CFrame = CFrame.lookAt(r.Position, r.Position + flatCamLook.Unit)
+			end
+		end)
+	end
+	player:GetAttributeChangedSignal("AdminFly"):Connect(syncFlyState)
+	player.CharacterAdded:Connect(function()
+		stopFlyRuntime()
+		task.delay(0.4, syncFlyState)
+	end)
+	syncFlyState()
+
+	-- ===== TAB 5: TELEPORT (Click-to-TP, Coordinates, Players & Landmarks!) =====
+	local tpPage = createTabPage("Teleport")
+	make("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, tpPage)
+
+	-- Coordinate Teleport + Click-to-TP Top Controls
+	makeLabel({ Size = UDim2.new(1, -4, 0, 20), Text = "CLICK-TO-TELEPORT & COORDINATES", TextSize = 13, TextColor3 = Color3.fromRGB(118, 240, 232), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1, ZIndex = 26 }, tpPage)
+
+	local coordBar = make("Frame", {
+		Size = UDim2.new(1, -4, 0, 40),
+		BackgroundColor3 = Color3.fromRGB(24, 28, 42),
+		LayoutOrder = 2,
+		ZIndex = 26,
+	}, tpPage)
+	make("UICorner", { CornerRadius = UDim.new(0, 9) }, coordBar)
+	addStroke(coordBar, Color3.fromRGB(64, 136, 152), 1.4)
+
+	local function makeCoordInput(placeholder, xOff)
+		local tb = make("TextBox", {
+			Size = UDim2.fromOffset(76, 28),
+			Position = UDim2.fromOffset(xOff, 6),
+			BackgroundColor3 = Color3.fromRGB(16, 18, 28),
+			TextColor3 = Color3.new(1, 1, 1),
+			PlaceholderText = placeholder,
+			PlaceholderColor3 = Color3.fromRGB(128, 138, 162),
+			Font = Enum.Font.FredokaOne,
+			TextSize = 13,
+			Text = "",
+			ClearTextOnFocus = false,
+			ZIndex = 27,
+		}, coordBar)
+		make("UICorner", { CornerRadius = UDim.new(0, 6) }, tb)
+		addStroke(tb, Color3.fromRGB(68, 76, 108), 1.2)
+		return tb
+	end
+	local xIn = makeCoordInput("X", 8)
+	local yIn = makeCoordInput("Y", 90)
+	local zIn = makeCoordInput("Z", 172)
+
+	local myPosBtn = make("TextButton", {
+		Size = UDim2.fromOffset(82, 28),
+		Position = UDim2.fromOffset(256, 6),
+		BackgroundColor3 = Color3.fromRGB(52, 74, 118),
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.FredokaOne,
+		TextSize = 13,
+		Text = "My Pos",
+		ZIndex = 27,
+	}, coordBar)
+	make("UICorner", { CornerRadius = UDim.new(0, 7) }, myPosBtn)
+	myPosBtn.MouseButton1Click:Connect(function()
+		local r = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		if r then
+			xIn.Text = tostring(math.floor(r.Position.X + 0.5))
+			yIn.Text = tostring(math.floor(r.Position.Y + 0.5))
+			zIn.Text = tostring(math.floor(r.Position.Z + 0.5))
+		end
+	end)
+
+	local goCoordBtn = make("TextButton", {
+		Size = UDim2.fromOffset(96, 28),
+		Position = UDim2.fromOffset(346, 6),
+		BackgroundColor3 = Color3.fromRGB(48, 178, 162),
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.FredokaOne,
+		TextSize = 13,
+		Text = "Teleport",
+		ZIndex = 27,
+	}, coordBar)
+	make("UICorner", { CornerRadius = UDim.new(0, 7) }, goCoordBtn)
+	goCoordBtn.MouseButton1Click:Connect(function()
+		local tx, ty, tz = tonumber(xIn.Text), tonumber(yIn.Text), tonumber(zIn.Text)
+		if tx and ty and tz then
+			adminCommandEvent:FireServer(("/tp pos %.1f %.1f %.1f"):format(tx, ty, tz))
+		else
+			showNotice("Enter valid X, Y, Z coordinates!")
+		end
+	end)
+
+	-- Teleport to Players Row (Dynamic refresh)
+	makeLabel({ Size = UDim2.new(1, -4, 0, 20), Text = "TELEPORT TO PLAYER", TextSize = 13, TextColor3 = Color3.fromRGB(168, 224, 255), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 3, ZIndex = 26 }, tpPage)
+	local playersWrap = make("Frame", {
+		Size = UDim2.new(1, -4, 0, 38),
+		BackgroundTransparency = 1,
+		LayoutOrder = 4,
+		ZIndex = 26,
+	}, tpPage)
+	local playersList = make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, playersWrap)
+
+	local function refreshPlayerTPList()
+		for _, ch in ipairs(playersWrap:GetChildren()) do
+			if ch:IsA("GuiObject") then ch:Destroy() end
+		end
+		local count = 0
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= player then
+				count += 1
+				local row = make("Frame", {
+					Size = UDim2.new(1, 0, 0, 34),
+					BackgroundColor3 = Color3.fromRGB(26, 30, 44),
+					LayoutOrder = count,
+					ZIndex = 27,
+				}, playersWrap)
+				make("UICorner", { CornerRadius = UDim.new(0, 8) }, row)
+				addStroke(row, Color3.fromRGB(72, 118, 168), 1.3)
+				makeLabel({
+					Size = UDim2.new(1, -168, 1, 0),
+					Position = UDim2.fromOffset(10, 0),
+					Text = other.DisplayName .. " (@" .. other.Name .. ")",
+					TextSize = 13,
+					TextColor3 = Color3.fromRGB(238, 244, 255),
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextTruncate = Enum.TextTruncate.AtEnd,
+					ZIndex = 28,
+				}, row)
+				local tpToBtn = make("TextButton", {
+					Size = UDim2.fromOffset(74, 24),
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, -84, 0.5, 0),
+					BackgroundColor3 = Color3.fromRGB(52, 162, 198),
+					TextColor3 = Color3.new(1, 1, 1),
+					Font = Enum.Font.FredokaOne,
+					TextSize = 12,
+					Text = "TP To",
+					ZIndex = 28,
+				}, row)
+				make("UICorner", { CornerRadius = UDim.new(0, 6) }, tpToBtn)
+				tpToBtn.MouseButton1Click:Connect(function()
+					adminCommandEvent:FireServer("/tp " .. other.Name)
+				end)
+				local bringBtn = make("TextButton", {
+					Size = UDim2.fromOffset(72, 24),
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, -6, 0.5, 0),
+					BackgroundColor3 = Color3.fromRGB(116, 76, 206),
+					TextColor3 = Color3.new(1, 1, 1),
+					Font = Enum.Font.FredokaOne,
+					TextSize = 12,
+					Text = "Bring",
+					ZIndex = 28,
+				}, row)
+				make("UICorner", { CornerRadius = UDim.new(0, 6) }, bringBtn)
+				bringBtn.MouseButton1Click:Connect(function()
+					adminCommandEvent:FireServer("/bring " .. other.Name)
+				end)
+			end
+		end
+		if count == 0 then
+			makeLabel({
+				Size = UDim2.new(1, 0, 0, 28),
+				Text = "No other players online in this server.",
+				TextSize = 13,
+				TextColor3 = Color3.fromRGB(142, 152, 174),
+				TextXAlignment = Enum.TextXAlignment.Left,
+				ZIndex = 27,
+			}, playersWrap)
+			playersWrap.Size = UDim2.new(1, -4, 0, 30)
+		else
+			playersWrap.Size = UDim2.new(1, -4, 0, math.max(36, count * 40))
+		end
+	end
+	Players.PlayerAdded:Connect(refreshPlayerTPList)
+	Players.PlayerRemoving:Connect(function() task.defer(refreshPlayerTPList) end)
+	refreshPlayerTPList()
+
+	-- Click-to-TP Mode + All 10 Landmarks Visual Cards
+	makeLabel({ Size = UDim2.new(1, -4, 0, 20), Text = "CLICK TELEPORT & LANDMARKS", TextSize = 13, TextColor3 = Color3.fromRGB(132, 228, 214), TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 5, ZIndex = 26 }, tpPage)
+	local tpGrid = makeCardGrid(tpPage, 6)
+
+	local clickTpEnabled = false
+	local clickTpCard, clickTpBadge
+	clickTpCard, clickTpBadge = createVisualAdminCard(tpGrid, {
+		label = "Click to TP",
+		icon2D = "ClickTP",
+		badge = "OFF",
+		accent = Color3.fromRGB(72, 224, 246),
+		onClick = function()
+			clickTpEnabled = not clickTpEnabled
+			if clickTpBadge then
+				clickTpBadge.Text = clickTpEnabled and "ON" or "OFF"
+				clickTpBadge.BackgroundColor3 = clickTpEnabled and Color3.fromRGB(64, 204, 106) or Color3.fromRGB(58, 128, 154)
+			end
+			showNotice(clickTpEnabled and "Click-to-Teleport ON! Click anywhere on the map." or "Click-to-Teleport OFF")
+		end,
+	}, 1)
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed or not clickTpEnabled or adminPanel.Visible then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local cam = workspace.CurrentCamera
+			if not cam then return end
+			local pos = input.Position
+			local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+			local rp = RaycastParams.new()
+			rp.FilterType = Enum.RaycastFilterType.Exclude
+			rp.FilterDescendantsInstances = player.Character and { player.Character } or {}
+			local hit = workspace:Raycast(ray.Origin, ray.Direction * 1200, rp)
+			if hit then
+				local p = hit.Position
+				adminCommandEvent:FireServer(("/tp mouse %.1f %.1f %.1f"):format(p.X, p.Y, p.Z))
+				-- Brief cyan arrival ring VFX
+				local ring = Instance.new("Part")
+				ring.Name = "ClickTPRing"
+				ring.Shape = Enum.PartType.Cylinder
+				ring.Anchored = true
+				ring.CanCollide = false
+				ring.CanQuery = false
+				ring.Material = Enum.Material.Neon
+				ring.Color = Color3.fromRGB(82, 232, 255)
+				ring.Transparency = 0.2
+				ring.Size = Vector3.new(0.18, 4.2, 4.2)
+				ring.CFrame = CFrame.new(p + Vector3.new(0, 0.2, 0)) * CFrame.Angles(0, 0, math.rad(90))
+				ring.Parent = workspace
+				TweenService:Create(ring, TweenInfo.new(0.35), { Transparency = 1, Size = Vector3.new(0.12, 7.0, 7.0) }):Play()
+				Debris:AddItem(ring, 0.4)
+			end
+		end
+	end)
+
+	for i, def in ipairs({
+		{ label = "Cabin",       cmd = "/tp Cabin",    icon3D = "WoodHouse",  accent = Color3.fromRGB(182, 128, 72) },
+		{ label = "Village",     cmd = "/tp Village",  icon3D = "StoneHouse", accent = Color3.fromRGB(142, 156, 176) },
+		{ label = "Hospital",    cmd = "/tp Hospital", icon3D = "Medkit",     accent = Color3.fromRGB(224, 72, 76) },
+		{ label = "Lab Bunker",  cmd = "/tp Bunker",   icon2D = "Ending",     accent = Color3.fromRGB(78, 224, 142) },
+		{ label = "Radio Tower", cmd = "/tp Tower",    icon2D = "Teleport",   accent = Color3.fromRGB(242, 168, 68) },
+		{ label = "Helipad",     cmd = "/tp Helipad",  icon2D = "Teleport",   accent = Color3.fromRGB(98, 194, 246) },
+		{ label = "River Boat",  cmd = "/tp Boat",     icon2D = "Teleport",   accent = Color3.fromRGB(78, 178, 232) },
+		{ label = "Highway",     cmd = "/tp Highway",  icon2D = "Teleport",   accent = Color3.fromRGB(134, 212, 124) },
+		{ label = "Zombie Nest", cmd = "/tp Nest",     icon2D = "KillAll",    accent = Color3.fromRGB(224, 54, 62) },
+		{ label = "Map Center",  cmd = "/tp Center",   icon2D = "Teleport",   accent = Color3.fromRGB(164, 142, 242) },
+	}) do
+		createVisualAdminCard(tpGrid, def, i + 1)
+	end
+
+	local function toggleAdminPanel()
+		adminPanel.Visible = not adminPanel.Visible
+		if adminPanel.Visible then
+			craftPanel.Visible = false
+			hintsPanel.Visible = false
+			refreshPlayerTPList()
+		end
+	end
+	adminToggleBtn.MouseButton1Click:Connect(toggleAdminPanel)
+	aClose.MouseButton1Click:Connect(function() adminPanel.Visible = false end)
+	adminCommandEvent.OnClientEvent:Connect(function(action)
+		if action == "TogglePanel" then
+			toggleAdminPanel()
+		end
+	end)
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if not gameProcessed and input.KeyCode == Enum.KeyCode.F4 then
+			toggleAdminPanel()
+		end
+	end)
+end
+
+player:GetAttributeChangedSignal("IsOwnerAdmin"):Connect(setupOwnerAdminUI)
+setupOwnerAdminUI()

@@ -6,7 +6,79 @@
 local AssetService = game:GetService("AssetService")
 local CollectionService = game:GetService("CollectionService")
 local InsertService = game:GetService("InsertService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
+
+-- Match Loading Gate: freeze gameplay & display full-screen Loading screen until map + players are ready!
+local gameReadyVal = ReplicatedStorage:FindFirstChild("GameReady")
+if not gameReadyVal then
+	gameReadyVal = Instance.new("BoolValue")
+	gameReadyVal.Name = "GameReady"
+	gameReadyVal.Parent = ReplicatedStorage
+end
+gameReadyVal.Value = false
+
+local loadingStatusVal = ReplicatedStorage:FindFirstChild("LoadingStatus")
+if not loadingStatusVal then
+	loadingStatusVal = Instance.new("StringValue")
+	loadingStatusVal.Name = "LoadingStatus"
+	loadingStatusVal.Parent = ReplicatedStorage
+end
+loadingStatusVal.Value = "Generating forest terrain..."
+
+local loadingProgressVal = ReplicatedStorage:FindFirstChild("LoadingProgress")
+if not loadingProgressVal then
+	loadingProgressVal = Instance.new("NumberValue")
+	loadingProgressVal.Name = "LoadingProgress"
+	loadingProgressVal.Parent = ReplicatedStorage
+end
+loadingProgressVal.Value = 0.08
+
+local expectedPartySize = 1
+local frozenRoots = {}
+
+local function freezeCharacterWhileLoading(char)
+	if gameReadyVal.Value or not char then
+		return
+	end
+	task.spawn(function()
+		local r = char:WaitForChild("HumanoidRootPart", 8)
+		local h = char:WaitForChild("Humanoid", 8)
+		if gameReadyVal.Value then
+			return
+		end
+		if r then
+			r.Anchored = true
+			frozenRoots[r] = true
+		end
+		if h then
+			h.WalkSpeed = 0
+			h.JumpPower = 0
+		end
+	end)
+end
+
+local function trackJoiningPlayer(plr)
+	pcall(function()
+		local jd = plr:GetJoinData()
+		local td = jd and jd.TeleportData
+		if type(td) == "table" and tonumber(td.partySize) then
+			expectedPartySize = math.max(expectedPartySize, math.clamp(math.floor(tonumber(td.partySize)), 1, 6))
+		end
+	end)
+	if not gameReadyVal.Value then
+		if plr.Character then
+			freezeCharacterWhileLoading(plr.Character)
+		end
+		plr.CharacterAdded:Connect(freezeCharacterWhileLoading)
+	end
+end
+
+Players.PlayerAdded:Connect(trackJoiningPlayer)
+for _, p in ipairs(Players:GetPlayers()) do
+	trackJoiningPlayer(p)
+end
 
 local terrain = workspace.Terrain
 pcall(function()
@@ -332,7 +404,9 @@ local function spawnGroundMist(pos, sizeXZ, rate)
 	mist.Rotation = NumberRange.new(0, 360)
 	mist.LightEmission = 0.05
 	mist.LightInfluence = 0.85
+	mist:SetAttribute("BaseRate", rate or 3.5)
 	mist.Parent = pad
+	CollectionService:AddTag(mist, "WeatherMist")
 end
 
 local function makeFlickerLantern(pos, lightColor, brightness, range, tagName)
@@ -384,6 +458,7 @@ end
 
 local levelTerrainSmooth
 local buildExtinguishedCampfire
+local computeWorldAABB
 
 local function dressPOIForHorror(folderName, child, pos)
 	if folderName == "Villages" or folderName == "Cabins" then
@@ -695,9 +770,77 @@ local function computeModelFloorTrim(model, bboxCF, bboxSize)
 	end
 	local diff = mainFloorY - bboxBottomY
 	if diff > 0.35 then
-		return math.min(diff, 3.2)
+		return math.min(diff, bboxSize.Y * 0.65)
 	end
 	return 0
+end
+
+-- Exact physical bottom trim for imported CSG/Mesh tents & buildings:
+-- Fixes hollow rotated Union OBBs floating 6+ studs WITHOUT EVER burying multi-story houses whose ground floor sits at minV.Y!
+local function computeExactMeshBottomTrim(model)
+	local _, sz, minV = computeWorldAABB(model)
+	if sz.Y < 1 or sz.X < 1 or sz.Z < 1 then
+		return 0
+	end
+
+	-- Save & temporarily enable CanQuery on all opaque visual parts for accurate CSG/Mesh upward raycasting
+	local savedQuery = {}
+	local regularPartBottoms = {}
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BasePart") and d.Name ~= "UprightRoot" and d.Transparency < 0.85 then
+			savedQuery[d] = d.CanQuery
+			d.CanQuery = true
+			if d.ClassName == "Part" or d.ClassName == "WedgePart" or d.ClassName == "CornerWedgePart" then
+				local cf, ps = d.CFrame, d.Size
+				local hy = (math.abs(cf.RightVector.Y) * ps.X + math.abs(cf.UpVector.Y) * ps.Y + math.abs(cf.LookVector.Y) * ps.Z) * 0.5
+				table.insert(regularPartBottoms, cf.Position.Y - hy)
+			end
+		end
+	end
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Include
+	rp.FilterDescendantsInstances = { model }
+
+	local hitYs = {}
+	local gridN = 9
+	local castLen = sz.Y + 8
+	for ix = 0, gridN - 1 do
+		local fx = (ix + 0.5) / gridN
+		local rx = minV.X + fx * sz.X
+		for iz = 0, gridN - 1 do
+			local fz = (iz + 0.5) / gridN
+			local rz = minV.Z + fz * sz.Z
+			local res = workspace:Raycast(Vector3.new(rx, minV.Y - 4, rz), Vector3.new(0, castLen, 0), rp)
+			if res and res.Instance and res.Instance.Name ~= "UprightRoot" and res.Instance.Transparency < 0.85 then
+				table.insert(hitYs, res.Position.Y)
+			end
+		end
+	end
+
+	for part, prevQ in pairs(savedQuery) do
+		if part.Parent then
+			part.CanQuery = prevQ
+		end
+	end
+
+	-- Use the VERY LOWEST physical geometry hit (index 1, NEVER 8%-10% percentile which skips ground floors on multi-story buildings!)
+	local bestBottomY = minV.Y
+	if #hitYs >= 1 then
+		table.sort(hitYs)
+		bestBottomY = hitYs[1]
+	end
+
+	-- Guard against rotated hollow CSG UnionOperation (e.g. Tent 295872867 / 516532273) extending >1.2 studs below the VERY LOWEST regular Part!
+	if #regularPartBottoms >= 3 then
+		table.sort(regularPartBottoms)
+		local lowestRegY = regularPartBottoms[1]
+		if (lowestRegY - minV.Y) > 1.2 and lowestRegY > bestBottomY then
+			bestBottomY = lowestRegY
+		end
+	end
+
+	return math.clamp(bestBottomY - minV.Y, 0, sz.Y * 0.65)
 end
 
 local function addFloorFoundationSkirt(model, padY)
@@ -886,6 +1029,381 @@ local function addFlickerCeilingLight(parent, cf, size, bulbCol, lightCol, brigh
 	return bulb
 end
 
+-- Detailed Hanging Iron Lantern Chandelier (replaces plain neon ceiling block!)
+local function addHangingLanternFixture(parent, ceilY, x, z, lightCol, brightness, range)
+	local ironCol = Color3.fromRGB(36, 38, 44)
+	local brassCol = Color3.fromRGB(168, 134, 68)
+	local topCF = CFrame.new(x, ceilY, z)
+	makeStructPart(parent, "LanternMount", Vector3.new(0.85, 0.16, 0.85), topCF * CFrame.new(0, -0.08, 0), ironCol, Enum.Material.Metal, false)
+	makeStructPart(parent, "LanternRod", Vector3.new(0.12, 1.35, 0.12), topCF * CFrame.new(0, -0.78, 0), ironCol, Enum.Material.Metal, false)
+	makeStructPart(parent, "LanternCap", Vector3.new(0.95, 0.18, 0.95), topCF * CFrame.new(0, -1.46, 0), ironCol, Enum.Material.Metal, false)
+	makeStructPart(parent, "LanternBase", Vector3.new(0.82, 0.16, 0.82), topCF * CFrame.new(0, -2.26, 0), ironCol, Enum.Material.Metal, false)
+	for _, ox in ipairs({ -0.34, 0.34 }) do
+		for _, oz in ipairs({ -0.34, 0.34 }) do
+			makeStructPart(parent, "LanternBar", Vector3.new(0.08, 0.82, 0.08), topCF * CFrame.new(ox, -1.86, oz), brassCol, Enum.Material.Metal, false)
+		end
+	end
+	local bulb = makeStructPart(parent, "LanternCore", Vector3.new(0.46, 0.58, 0.46), topCF * CFrame.new(0, -1.86, 0), Color3.fromRGB(255, 214, 134), Enum.Material.Neon, false)
+	local pl = Instance.new("PointLight")
+	pl.Color = lightCol or Color3.fromRGB(255, 186, 98)
+	pl.Brightness = brightness or 1.65
+	pl.Range = range or 28
+	pl.Shadows = true
+	pl:SetAttribute("BaseBrightness", brightness or 1.65)
+	pl.Parent = bulb
+	CollectionService:AddTag(pl, "FlickerLight")
+	return bulb
+end
+
+-- Framed See-Through Window with thin cross mullions, sill & optional interior curtains (wallCF +Z points inward)
+local function addFramedWindow(parent, wallCF, winW, winH, trimCol, addCurtains, curtainCol, wallDepth)
+	local frameT = 0.24
+	local frameD = (wallDepth or 1.2) + 0.18
+	makeStructPart(parent, "WinTop", Vector3.new(winW + frameT * 2, frameT, frameD), wallCF * CFrame.new(0, winH * 0.5 + frameT * 0.5, 0), trimCol, Enum.Material.Wood, true)
+	makeStructPart(parent, "WinSill", Vector3.new(winW + frameT * 2 + 0.36, frameT + 0.06, frameD + 0.32), wallCF * CFrame.new(0, -winH * 0.5 - frameT * 0.5, 0), trimCol, Enum.Material.Wood, true)
+	makeStructPart(parent, "WinLeft", Vector3.new(frameT, winH, frameD), wallCF * CFrame.new(-winW * 0.5 - frameT * 0.5, 0, 0), trimCol, Enum.Material.Wood, true)
+	makeStructPart(parent, "WinRight", Vector3.new(frameT, winH, frameD), wallCF * CFrame.new(winW * 0.5 + frameT * 0.5, 0, 0), trimCol, Enum.Material.Wood, true)
+	-- Crisp thin cross mullions
+	makeStructPart(parent, "WinMullionV", Vector3.new(0.10, winH, 0.18), wallCF, trimCol, Enum.Material.Wood, false)
+	makeStructPart(parent, "WinMullionH", Vector3.new(winW, 0.10, 0.18), wallCF, trimCol, Enum.Material.Wood, false)
+	-- True clear see-through window glass (CanCollide = true to block zombies, Transparency = 0.68 so you see clearly outside!)
+	local glass = makeStructPart(parent, "WinGlass", Vector3.new(winW - 0.06, winH - 0.06, 0.12), wallCF, Color3.fromRGB(168, 212, 232), Enum.Material.Glass, true)
+	glass.Transparency = 0.68
+	glass.Reflectance = 0.12
+	glass.CastShadow = false
+	if addCurtains then
+		local cCol = curtainCol or Color3.fromRGB(132, 62, 54)
+		local inZ = frameD * 0.5 + 0.12
+		makeStructPart(parent, "CurtainRod", Vector3.new(winW + 1.5, 0.10, 0.10), wallCF * CFrame.new(0, winH * 0.5 + 0.42, inZ), Color3.fromRGB(48, 44, 42), Enum.Material.Metal, false)
+		makeStructPart(parent, "CurtainL", Vector3.new(0.72, winH + 0.72, 0.16), wallCF * CFrame.new(-winW * 0.5 - 0.24, -0.05, inZ + 0.04), cCol, Enum.Material.Fabric, false)
+		makeStructPart(parent, "CurtainR", Vector3.new(0.72, winH + 0.72, 0.16), wallCF * CFrame.new(winW * 0.5 + 0.24, -0.05, inZ + 0.04), cCol, Enum.Material.Fabric, false)
+	end
+end
+
+-- Splits a solid wall part into 4 framed segments around a genuine hollow see-through window opening!
+local function cutWindowOpeningInWall(parent, wallPart, alongOffset, winCenterY, winW, winH, trimCol, addCurtains, curtainCol, inwardFacingSign)
+	if not (wallPart and wallPart:IsA("BasePart")) then
+		return
+	end
+	local pos = wallPart.Position
+	local sz = wallPart.Size
+	local col = wallPart.Color
+	local mat = wallPart.Material
+	local baseName = wallPart.Name
+	local wallBotY = pos.Y - sz.Y * 0.5
+	local wallTopY = pos.Y + sz.Y * 0.5
+	local winBotY = math.clamp(winCenterY - winH * 0.5, wallBotY + 0.6, wallTopY - 1.2)
+	local winTopY = math.clamp(winCenterY + winH * 0.5, winBotY + 0.8, wallTopY - 0.5)
+	local actualWinH = winTopY - winBotY
+	local actualWinCY = (winBotY + winTopY) * 0.5
+	local runsAlongZ = (sz.Z > sz.X)
+
+	if runsAlongZ then
+		local thickX = sz.X
+		local spanZ = sz.Z
+		local winCZ = pos.Z + alongOffset
+		local wallMinZ = pos.Z - spanZ * 0.5
+		local wallMaxZ = pos.Z + spanZ * 0.5
+		local winMinZ = math.clamp(winCZ - winW * 0.5, wallMinZ + 0.8, wallMaxZ - 1.6)
+		local winMaxZ = math.clamp(winCZ + winW * 0.5, winMinZ + 1.0, wallMaxZ - 0.8)
+		local actualWinW = winMaxZ - winMinZ
+		local actualWinCZ = (winMinZ + winMaxZ) * 0.5
+
+		-- Side A (-Z) & Side B (+Z) full-height piers
+		local lenA = winMinZ - wallMinZ
+		if lenA > 0.1 then
+			makeStructPart(parent, baseName .. "_A", Vector3.new(thickX, sz.Y, lenA), CFrame.new(pos.X, pos.Y, wallMinZ + lenA * 0.5), col, mat, true)
+		end
+		local lenB = wallMaxZ - winMaxZ
+		if lenB > 0.1 then
+			makeStructPart(parent, baseName .. "_B", Vector3.new(thickX, sz.Y, lenB), CFrame.new(pos.X, pos.Y, winMaxZ + lenB * 0.5), col, mat, true)
+		end
+		-- Lower sill wall & Upper header wall strictly spanning the window width
+		local botH = winBotY - wallBotY
+		if botH > 0.1 then
+			makeStructPart(parent, baseName .. "_Bot", Vector3.new(thickX, botH, actualWinW), CFrame.new(pos.X, wallBotY + botH * 0.5, actualWinCZ), col, mat, true)
+		end
+		local topH = wallTopY - winTopY
+		if topH > 0.1 then
+			makeStructPart(parent, baseName .. "_Top", Vector3.new(thickX, topH, actualWinW), CFrame.new(pos.X, winTopY + topH * 0.5, actualWinCZ), col, mat, true)
+		end
+		-- Center glass + mullions + frame + interior curtains (+Z of winCF points inward along inwardFacingSign * X)
+		local yaw = (inwardFacingSign >= 0) and math.rad(90) or math.rad(-90)
+		addFramedWindow(parent, CFrame.new(pos.X, actualWinCY, actualWinCZ) * CFrame.Angles(0, yaw, 0), actualWinW, actualWinH, trimCol, addCurtains, curtainCol, thickX)
+	else
+		local thickZ = sz.Z
+		local spanX = sz.X
+		local winCX = pos.X + alongOffset
+		local wallMinX = pos.X - spanX * 0.5
+		local wallMaxX = pos.X + spanX * 0.5
+		local winMinX = math.clamp(winCX - winW * 0.5, wallMinX + 0.8, wallMaxX - 1.6)
+		local winMaxX = math.clamp(winCX + winW * 0.5, winMinX + 1.0, wallMaxX - 0.8)
+		local actualWinW = winMaxX - winMinX
+		local actualWinCX = (winMinX + winMaxX) * 0.5
+
+		local lenA = winMinX - wallMinX
+		if lenA > 0.1 then
+			makeStructPart(parent, baseName .. "_A", Vector3.new(lenA, sz.Y, thickZ), CFrame.new(wallMinX + lenA * 0.5, pos.Y, pos.Z), col, mat, true)
+		end
+		local lenB = wallMaxX - winMaxX
+		if lenB > 0.1 then
+			makeStructPart(parent, baseName .. "_B", Vector3.new(lenB, sz.Y, thickZ), CFrame.new(winMaxX + lenB * 0.5, pos.Y, pos.Z), col, mat, true)
+		end
+		local botH = winBotY - wallBotY
+		if botH > 0.1 then
+			makeStructPart(parent, baseName .. "_Bot", Vector3.new(actualWinW, botH, thickZ), CFrame.new(actualWinCX, wallBotY + botH * 0.5, pos.Z), col, mat, true)
+		end
+		local topH = wallTopY - winTopY
+		if topH > 0.1 then
+			makeStructPart(parent, baseName .. "_Top", Vector3.new(actualWinW, topH, thickZ), CFrame.new(actualWinCX, winTopY + topH * 0.5, pos.Z), col, mat, true)
+		end
+		local yaw = (inwardFacingSign >= 0) and 0 or math.pi
+		addFramedWindow(parent, CFrame.new(actualWinCX, actualWinCY, pos.Z) * CFrame.Angles(0, yaw, 0), actualWinW, actualWinH, trimCol, addCurtains, curtainCol, thickZ)
+	end
+	wallPart:Destroy()
+end
+
+-- Cozy Wooden Bed with corner posts, headboard, footboard, quilt, pillow & nightstand
+local function addCozyBed(parent, baseCF, quiltCol)
+	local darkWood = Color3.fromRGB(68, 44, 26)
+	local midWood = Color3.fromRGB(104, 70, 40)
+	local qCol = quiltCol or Color3.fromRGB(122, 52, 46)
+	-- Main frame & legs
+	makeStructPart(parent, "BedBase", Vector3.new(3.6, 0.65, 6.4), baseCF * CFrame.new(0, 0.95, 0), darkWood, Enum.Material.Wood, true)
+	for _, px in ipairs({ -1.65, 1.65 }) do
+		makeStructPart(parent, "BedPostHead", Vector3.new(0.32, 3.3, 0.32), baseCF * CFrame.new(px, 1.65, -3.1), darkWood, Enum.Material.Wood, true)
+		makeStructPart(parent, "BedPostFoot", Vector3.new(0.32, 2.2, 0.32), baseCF * CFrame.new(px, 1.1, 3.1), darkWood, Enum.Material.Wood, true)
+	end
+	makeStructPart(parent, "BedHeadboard", Vector3.new(3.4, 2.1, 0.24), baseCF * CFrame.new(0, 2.1, -3.1), midWood, Enum.Material.WoodPlanks, true)
+	makeStructPart(parent, "BedFootboard", Vector3.new(3.4, 1.1, 0.24), baseCF * CFrame.new(0, 1.5, 3.1), midWood, Enum.Material.WoodPlanks, true)
+	-- Mattress, sheet fold, stitched quilt & soft pillow
+	makeStructPart(parent, "BedMattress", Vector3.new(3.3, 0.56, 6.0), baseCF * CFrame.new(0, 1.54, 0), Color3.fromRGB(224, 218, 206), Enum.Material.Fabric, false)
+	makeStructPart(parent, "BedQuilt", Vector3.new(3.42, 0.30, 4.35), baseCF * CFrame.new(0, 1.82, 0.85), qCol, Enum.Material.Fabric, false)
+	makeStructPart(parent, "BedQuiltTrim", Vector3.new(3.46, 0.16, 0.55), baseCF * CFrame.new(0, 1.92, -1.05), Color3.fromRGB(204, 186, 152), Enum.Material.Fabric, false)
+	makeStructPart(parent, "BedPillow", Vector3.new(2.3, 0.42, 1.25), baseCF * CFrame.new(0, 2.02, -2.15) * CFrame.Angles(math.rad(8), 0, 0), Color3.fromRGB(242, 238, 228), Enum.Material.Fabric, false)
+end
+
+-- Detailed 4-legged Wooden Table with runner, mug, journal & tabletop lantern + 4-legged Chair
+local function addWoodTableAndChair(parent, tableCF, chairRelCF)
+	local darkWood = Color3.fromRGB(72, 46, 28)
+	local topWood = Color3.fromRGB(118, 82, 48)
+	makeStructPart(parent, "TableTop", Vector3.new(3.4, 0.28, 4.8), tableCF * CFrame.new(0, 2.75, 0), topWood, Enum.Material.WoodPlanks, true)
+	makeStructPart(parent, "TableApron", Vector3.new(2.9, 0.42, 4.3), tableCF * CFrame.new(0, 2.42, 0), darkWood, Enum.Material.Wood, false)
+	for _, lx in ipairs({ -1.45, 1.45 }) do
+		for _, lz in ipairs({ -2.1, 2.1 }) do
+			makeStructPart(parent, "TableLeg", Vector3.new(0.28, 2.65, 0.28), tableCF * CFrame.new(lx, 1.32, lz), darkWood, Enum.Material.Wood, true)
+		end
+	end
+	-- Cozy tabletop props: woven cloth runner, ceramic mug, open survival notebook, small desk candle
+	makeStructPart(parent, "TableRunner", Vector3.new(1.3, 0.04, 4.86), tableCF * CFrame.new(0, 2.91, 0), Color3.fromRGB(132, 58, 48), Enum.Material.Fabric, false)
+	makeStructPart(parent, "TableMug", Vector3.new(0.46, 0.36, 0.36), tableCF * CFrame.new(-0.75, 3.12, 0.95) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(218, 212, 198), Enum.Material.SmoothPlastic, false, Enum.PartType.Cylinder)
+	makeStructPart(parent, "TableBook", Vector3.new(0.95, 0.14, 1.25), tableCF * CFrame.new(0.65, 2.98, -0.75) * CFrame.Angles(0, math.rad(16), 0), Color3.fromRGB(64, 92, 68), Enum.Material.Fabric, false)
+	makeStructPart(parent, "TablePlate", Vector3.new(0.08, 0.92, 0.92), tableCF * CFrame.new(-0.55, 2.94, -0.85) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(224, 220, 212), Enum.Material.SmoothPlastic, false, Enum.PartType.Cylinder)
+	local candle = makeStructPart(parent, "TableCandle", Vector3.new(0.55, 0.24, 0.24), tableCF * CFrame.new(0.35, 3.18, 1.15) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(246, 236, 206), Enum.Material.SmoothPlastic, false, Enum.PartType.Cylinder)
+	local flame = makeStructPart(parent, "CandleFlame", Vector3.new(0.16, 0.24, 0.16), candle.CFrame * CFrame.new(0.36, 0, 0), Color3.fromRGB(255, 182, 72), Enum.Material.Neon, false, Enum.PartType.Ball)
+	local cl = Instance.new("PointLight")
+	cl.Color = Color3.fromRGB(255, 174, 82)
+	cl.Brightness = 0.85
+	cl.Range = 14
+	cl:SetAttribute("BaseBrightness", 0.85)
+	cl.Parent = flame
+	CollectionService:AddTag(cl, "FlickerLight")
+
+	if chairRelCF then
+		local chCF = tableCF * chairRelCF
+		makeStructPart(parent, "ChairSeat", Vector3.new(1.6, 0.20, 1.6), chCF * CFrame.new(0, 1.55, 0), topWood, Enum.Material.Wood, true)
+		for _, cx in ipairs({ -0.66, 0.66 }) do
+			for _, cz in ipairs({ -0.66, 0.66 }) do
+				makeStructPart(parent, "ChairLeg", Vector3.new(0.18, 1.55, 0.18), chCF * CFrame.new(cx, 0.78, cz), darkWood, Enum.Material.Wood, false)
+			end
+		end
+		makeStructPart(parent, "ChairBackL", Vector3.new(0.18, 1.85, 0.18), chCF * CFrame.new(-0.66, 2.50, 0.66), darkWood, Enum.Material.Wood, false)
+		makeStructPart(parent, "ChairBackR", Vector3.new(0.18, 1.85, 0.18), chCF * CFrame.new(0.66, 2.50, 0.66), darkWood, Enum.Material.Wood, false)
+		makeStructPart(parent, "ChairBackTop", Vector3.new(1.52, 0.34, 0.16), chCF * CFrame.new(0, 3.18, 0.66), topWood, Enum.Material.Wood, false)
+		makeStructPart(parent, "ChairBackMid", Vector3.new(1.36, 0.22, 0.14), chCF * CFrame.new(0, 2.45, 0.66), topWood, Enum.Material.Wood, false)
+	end
+end
+
+-- Detailed Multi-Shelf Bookcase populated with colorful books
+local function addPopulatedBookshelf(parent, baseCF)
+	local darkWood = Color3.fromRGB(68, 44, 26)
+	local midWood = Color3.fromRGB(98, 66, 38)
+	local w, h, d = 4.4, 6.2, 1.5
+	makeStructPart(parent, "ShelfBack", Vector3.new(w, h, 0.22), baseCF * CFrame.new(0, h * 0.5, -d * 0.5 + 0.11), darkWood, Enum.Material.Wood, true)
+	makeStructPart(parent, "ShelfSideL", Vector3.new(0.24, h, d), baseCF * CFrame.new(-w * 0.5 + 0.12, h * 0.5, 0), darkWood, Enum.Material.Wood, true)
+	makeStructPart(parent, "ShelfSideR", Vector3.new(0.24, h, d), baseCF * CFrame.new(w * 0.5 - 0.12, h * 0.5, 0), darkWood, Enum.Material.Wood, true)
+	local shelfYs = { 0.35, 1.85, 3.35, 4.85, 6.08 }
+	local bookColors = {
+		Color3.fromRGB(134, 42, 42),
+		Color3.fromRGB(48, 86, 62),
+		Color3.fromRGB(48, 68, 108),
+		Color3.fromRGB(142, 102, 46),
+		Color3.fromRGB(92, 54, 84),
+	}
+	for sIdx, sy in ipairs(shelfYs) do
+		makeStructPart(parent, "ShelfBoard_" .. sIdx, Vector3.new(w - 0.2, 0.22, d), baseCF * CFrame.new(0, sy, 0), midWood, Enum.Material.Wood, false)
+		if sIdx <= 4 then
+			local bx = -1.65
+			for b = 1, 6 do
+				local bw = 0.34
+				local bh = 0.78 + ((sIdx + b) % 3) * 0.16
+				local bCol = bookColors[((sIdx * 3 + b) % #bookColors) + 1]
+				makeStructPart(parent, "Book_" .. sIdx .. "_" .. b, Vector3.new(bw, bh, 0.92), baseCF * CFrame.new(bx, sy + 0.11 + bh * 0.5, 0.08), bCol, Enum.Material.SmoothPlastic, false)
+				bx += 0.54 + ((b % 2) * 0.08)
+			end
+		end
+	end
+end
+
+-- Detailed Cobblestone Fireplace with recessed firebox, mantle shelf, hearth logs & cozy fire
+local function addStoneFireplace(parent, baseCF, ceilHeight)
+	local stoneMain = Color3.fromRGB(92, 94, 98)
+	local stoneDark = Color3.fromRGB(58, 60, 66)
+	local hearthCol = Color3.fromRGB(76, 78, 84)
+	local mantleWood = Color3.fromRGB(78, 48, 28)
+	local chimH = math.max(8.8, (ceilHeight or 10) - 0.2)
+
+	-- Hearth stone base slab
+	makeStructPart(parent, "HearthSlab", Vector3.new(6.4, 0.42, 3.2), baseCF * CFrame.new(0, 0.21, 0.45), hearthCol, Enum.Material.Cobblestone, true)
+	-- Left/right brick/stone piers + back firebox wall
+	makeStructPart(parent, "FireplaceBack", Vector3.new(5.4, 4.4, 0.8), baseCF * CFrame.new(0, 2.4, -0.75), stoneDark, Enum.Material.Brick, true)
+	makeStructPart(parent, "FireplacePierL", Vector3.new(1.35, 4.4, 2.2), baseCF * CFrame.new(-2.05, 2.4, 0), stoneMain, Enum.Material.Cobblestone, true)
+	makeStructPart(parent, "FireplacePierR", Vector3.new(1.35, 4.4, 2.2), baseCF * CFrame.new(2.05, 2.4, 0), stoneMain, Enum.Material.Cobblestone, true)
+	makeStructPart(parent, "FireplaceLintel", Vector3.new(5.6, 1.0, 2.3), baseCF * CFrame.new(0, 4.15, 0), stoneMain, Enum.Material.Cobblestone, true)
+	-- Tapered upper chimney breast reaching ceiling
+	local upperH = math.max(3.5, chimH - 4.7)
+	makeStructPart(parent, "ChimneyBreast", Vector3.new(4.2, upperH, 1.85), baseCF * CFrame.new(0, 4.65 + upperH * 0.5, -0.15), stoneMain, Enum.Material.Cobblestone, true)
+	-- Timber mantle shelf + cozy decor (brass lantern/frame/books)
+	makeStructPart(parent, "FireplaceMantle", Vector3.new(6.2, 0.36, 2.75), baseCF * CFrame.new(0, 4.82, 0.15), mantleWood, Enum.Material.Wood, true)
+	makeStructPart(parent, "MantleClock", Vector3.new(1.15, 1.1, 0.55), baseCF * CFrame.new(0, 5.55, 0.45), Color3.fromRGB(64, 42, 26), Enum.Material.Wood, false)
+	makeStructPart(parent, "ClockFace", Vector3.new(0.62, 0.62, 0.10), baseCF * CFrame.new(0, 5.62, 0.72), Color3.fromRGB(238, 228, 198), Enum.Material.SmoothPlastic, false)
+	makeStructPart(parent, "MantleJar", Vector3.new(0.45, 0.78, 0.45), baseCF * CFrame.new(-1.85, 5.38, 0.45), Color3.fromRGB(82, 124, 96), Enum.Material.Glass, false)
+	makeStructPart(parent, "MantleCandlestick", Vector3.new(0.24, 0.85, 0.24), baseCF * CFrame.new(1.95, 5.42, 0.45), Color3.fromRGB(196, 162, 74), Enum.Material.Metal, false)
+	-- Firebox firewood logs + crackling embers
+	makeStructPart(parent, "HearthLog1", Vector3.new(2.2, 0.42, 0.42), baseCF * CFrame.new(-0.1, 0.65, 0.15) * CFrame.Angles(0, math.rad(14), math.rad(6)), Color3.fromRGB(52, 34, 22), Enum.Material.Wood, false, Enum.PartType.Cylinder)
+	makeStructPart(parent, "HearthLog2", Vector3.new(2.1, 0.40, 0.40), baseCF * CFrame.new(0.12, 0.82, 0.05) * CFrame.Angles(0, math.rad(-22), math.rad(-8)), Color3.fromRGB(44, 28, 18), Enum.Material.Wood, false, Enum.PartType.Cylinder)
+	local ember = makeStructPart(parent, "HearthEmber", Vector3.new(1.85, 0.35, 0.95), baseCF * CFrame.new(0, 0.55, 0.10), Color3.fromRGB(246, 102, 32), Enum.Material.Neon, false)
+	local fire = Instance.new("Fire")
+	fire.Size = 2.6
+	fire.Heat = 4.5
+	fire.Color = Color3.fromRGB(255, 152, 52)
+	fire.SecondaryColor = Color3.fromRGB(236, 72, 24)
+	fire.Parent = ember
+	local el = Instance.new("PointLight")
+	el.Color = Color3.fromRGB(255, 134, 58)
+	el.Brightness = 1.75
+	el.Range = 26
+	el.Shadows = true
+	el:SetAttribute("BaseBrightness", 1.75)
+	el.Parent = ember
+	CollectionService:AddTag(el, "FlickerLight")
+end
+
+-- Braided 2-tone Cozy Floor Rug
+local function addBraidedRug(parent, baseCF, w, d, outerCol, innerCol)
+	makeStructPart(parent, "RugBorder", Vector3.new(w, 0.05, d), baseCF * CFrame.new(0, 0.025, 0), outerCol or Color3.fromRGB(98, 46, 38), Enum.Material.Fabric, false)
+	makeStructPart(parent, "RugCenter", Vector3.new(w - 0.9, 0.06, d - 0.9), baseCF * CFrame.new(0, 0.032, 0), innerCol or Color3.fromRGB(142, 92, 62), Enum.Material.Fabric, false)
+end
+
+-- Framed Wall Painting
+local function addFramedWallArt(parent, wallCF, w, h, artCol)
+	makeStructPart(parent, "ArtFrame", Vector3.new(w, h, 0.16), wallCF, Color3.fromRGB(64, 42, 24), Enum.Material.Wood, false)
+	makeStructPart(parent, "ArtCanvas", Vector3.new(w - 0.36, h - 0.36, 0.19), wallCF, artCol or Color3.fromRGB(76, 108, 92), Enum.Material.Fabric, false)
+	makeStructPart(parent, "ArtHorizon", Vector3.new(w - 0.42, (h - 0.42) * 0.42, 0.21), wallCF * CFrame.new(0, -(h - 0.42) * 0.26, 0), Color3.fromRGB(48, 66, 44), Enum.Material.Fabric, false)
+end
+
+-- Adds pitched timber gable roof, front porch awning, warm porch lantern, corner trim & ceiling rafters to prebuilt flat-roofed Cabins/Houses
+local function dressPrebuiltHouseArchitecture(child, fx, floorTopY, ceilY, fz, W, D, isCabin)
+	local halfW, halfD = W * 0.5, D * 0.5
+	local wallH = math.max(8, ceilY - floorTopY)
+	local trimCol = isCabin and Color3.fromRGB(58, 38, 24) or Color3.fromRGB(68, 48, 32)
+	local roofCol = isCabin and Color3.fromRGB(58, 38, 24) or Color3.fromRGB(72, 46, 34)
+	local wallPart = child:FindFirstChild("BackWall")
+	local wallCol = (wallPart and wallPart:IsA("BasePart")) and wallPart.Color or Color3.fromRGB(110, 76, 48)
+	local wallMat = (wallPart and wallPart:IsA("BasePart")) and wallPart.Material or Enum.Material.WoodPlanks
+	local baseCF = CFrame.new(fx, floorTopY, fz)
+
+	-- 1. Interior dark-wood corner pillars, floor baseboards & exposed ceiling rafters
+	for _, cx in ipairs({ -halfW + 0.72, halfW - 0.72 }) do
+		for _, cz in ipairs({ -halfD + 0.72, halfD - 0.72 }) do
+			makeStructPart(child, "InteriorCornerBeam", Vector3.new(0.42, wallH, 0.42), baseCF * CFrame.new(cx, wallH * 0.5, cz), trimCol, Enum.Material.Wood, false)
+		end
+	end
+	makeStructPart(child, "BaseboardBack", Vector3.new(W - 1.4, 0.45, 0.16), baseCF * CFrame.new(0, 0.22, -halfD + 0.68), trimCol, Enum.Material.Wood, false)
+	makeStructPart(child, "BaseboardLeft", Vector3.new(0.16, 0.45, D - 1.4), baseCF * CFrame.new(-halfW + 0.68, 0.22, 0), trimCol, Enum.Material.Wood, false)
+	makeStructPart(child, "BaseboardRight", Vector3.new(0.16, 0.45, D - 1.4), baseCF * CFrame.new(halfW - 0.68, 0.22, 0), trimCol, Enum.Material.Wood, false)
+	for rz = -halfD + 3.2, halfD - 3.0, 4.2 do
+		makeStructPart(child, "CeilingRafter", Vector3.new(W - 1.4, 0.48, 0.42), CFrame.new(fx, ceilY - 0.24, fz + rz), trimCol, Enum.Material.Wood, false)
+	end
+
+	-- 2. Exterior corner log/timber posts & decorative stone wainscot trim
+	for _, ex in ipairs({ -halfW - 0.12, halfW + 0.12 }) do
+		for _, ez in ipairs({ -halfD - 0.12, halfD + 0.12 }) do
+			makeStructPart(child, "ExtCornerPost", Vector3.new(0.72, wallH + 0.8, 0.72), baseCF * CFrame.new(ex, wallH * 0.5, ez), trimCol, Enum.Material.Wood, false)
+		end
+	end
+
+	-- 3. REAL Cut-Out See-Through Windows on Left, Right & Front walls (ZERO solid wood behind the glass!)
+	local winY = floorTopY + 5.2
+	local winZ = 0.6
+	local curtCol = isCabin and Color3.fromRGB(118, 52, 44) or Color3.fromRGB(68, 98, 114)
+	local leftWall = child:FindFirstChild("LeftWall")
+	local rightWall = child:FindFirstChild("RightWall")
+	if leftWall and leftWall:IsA("BasePart") then
+		cutWindowOpeningInWall(child, leftWall, winZ, winY, 3.8, 3.2, trimCol, true, curtCol, 1)
+	end
+	if rightWall and rightWall:IsA("BasePart") then
+		cutWindowOpeningInWall(child, rightWall, winZ, winY, 3.8, 3.2, trimCol, true, curtCol, -1)
+	end
+	local frontLeft = child:FindFirstChild("FrontLeft")
+	local frontRight = child:FindFirstChild("FrontRight")
+	if frontLeft and frontLeft:IsA("BasePart") and frontLeft.Size.X >= 5.5 then
+		cutWindowOpeningInWall(child, frontLeft, 0, winY, 2.6, 2.8, trimCol, false, curtCol, -1)
+	end
+	if frontRight and frontRight:IsA("BasePart") and frontRight.Size.X >= 5.5 then
+		cutWindowOpeningInWall(child, frontRight, 0, winY, 2.6, 2.8, trimCol, false, curtCol, -1)
+	end
+
+	-- 4. Pitched Gable Roof built cleanly above existing flat Roof slab (so house has a true cozy cabin silhouette!)
+	local roofPart = child:FindFirstChild("Roof")
+	local roofTopY = (roofPart and roofPart:IsA("BasePart")) and (roofPart.Position.Y + roofPart.Size.Y * 0.5) or (ceilY + 1.2)
+	local pitchRad = math.rad(25)
+	local ridgeH = halfW * math.tan(pitchRad)
+	for _, zEnd in ipairs({ -halfD, halfD }) do
+		makeStructWedge(child, "GableL", Vector3.new(1.0, ridgeH, halfW), CFrame.new(fx - halfW * 0.5, roofTopY + ridgeH * 0.5, fz + zEnd) * CFrame.Angles(0, math.rad(90), 0), wallCol, wallMat, true)
+		makeStructWedge(child, "GableR", Vector3.new(1.0, ridgeH, halfW), CFrame.new(fx + halfW * 0.5, roofTopY + ridgeH * 0.5, fz + zEnd) * CFrame.Angles(0, math.rad(-90), 0), wallCol, wallMat, true)
+	end
+	local overhangX = 2.2
+	local slopeLen = (halfW + overhangX) / math.cos(pitchRad)
+	local roofLenZ = D + 3.4
+	local ridgeTopY = roofTopY + ridgeH + 0.35
+	local dxMid = slopeLen * 0.5 * math.cos(pitchRad)
+	local dyMid = slopeLen * 0.5 * math.sin(pitchRad)
+	makeStructPart(child, "PitchedRoofL", Vector3.new(slopeLen, 0.72, roofLenZ), CFrame.new(fx - dxMid, ridgeTopY - dyMid, fz) * CFrame.Angles(0, 0, pitchRad), roofCol, Enum.Material.Wood, true)
+	makeStructPart(child, "PitchedRoofR", Vector3.new(slopeLen, 0.72, roofLenZ), CFrame.new(fx + dxMid, ridgeTopY - dyMid, fz) * CFrame.Angles(0, 0, -pitchRad), roofCol, Enum.Material.Wood, true)
+	makeStructPart(child, "PitchedRidge", Vector3.new(1.05, 0.85, roofLenZ + 0.25), CFrame.new(fx, ridgeTopY + 0.14, fz), trimCol, Enum.Material.Wood, true)
+	-- Exterior stone chimney poking above the pitched roof!
+	makeStructPart(child, "RoofChimney", Vector3.new(2.4, ridgeH + 3.8, 2.4), CFrame.new(fx + halfW - 3.8, roofTopY + (ridgeH + 3.8) * 0.5, fz - halfD + 2.2), Color3.fromRGB(84, 86, 92), Enum.Material.Cobblestone, true)
+	makeStructPart(child, "ChimneyCap", Vector3.new(2.9, 0.35, 2.9), CFrame.new(fx + halfW - 3.8, roofTopY + ridgeH + 3.95, fz - halfD + 2.2), Color3.fromRGB(58, 60, 66), Enum.Material.Slate, false)
+
+	-- 5. Welcoming Front Entry Awning & Warm Porch Lantern (+Z doorway side)
+	local porchZ = fz + halfD + 2.2
+	makeStructPart(child, "PorchAwning", Vector3.new(9.2, 0.42, 4.0), CFrame.new(fx, floorTopY + 8.6, porchZ) * CFrame.Angles(math.rad(14), 0, 0), roofCol, Enum.Material.Wood, true)
+	makeStructPart(child, "PorchPostL", Vector3.new(0.45, 8.2, 0.45), CFrame.new(fx - 4.1, floorTopY + 4.1, fz + halfD + 3.7), trimCol, Enum.Material.Wood, true)
+	makeStructPart(child, "PorchPostR", Vector3.new(0.45, 8.2, 0.45), CFrame.new(fx + 4.1, floorTopY + 4.1, fz + halfD + 3.7), trimCol, Enum.Material.Wood, true)
+	makeStructPart(child, "PorchStep", Vector3.new(7.4, 0.48, 2.8), CFrame.new(fx, floorTopY - 0.18, fz + halfD + 2.0), trimCol, Enum.Material.WoodPlanks, true)
+	-- Warm wall-mounted porch sconce beside front door
+	makeStructPart(child, "PorchSconceArm", Vector3.new(0.22, 0.22, 0.65), CFrame.new(fx + 3.75, floorTopY + 6.7, fz + halfD + 0.9), Color3.fromRGB(40, 42, 48), Enum.Material.Metal, false)
+	local porchLamp = makeStructPart(child, "PorchLampBulb", Vector3.new(0.42, 0.56, 0.42), CFrame.new(fx + 3.75, floorTopY + 6.32, fz + halfD + 1.12), Color3.fromRGB(255, 206, 122), Enum.Material.Neon, false)
+	local pl = Instance.new("PointLight")
+	pl.Color = Color3.fromRGB(255, 184, 96)
+	pl.Brightness = 1.45
+	pl.Range = 22
+	pl:SetAttribute("BaseBrightness", 1.45)
+	pl.Parent = porchLamp
+	CollectionService:AddTag(pl, "FlickerLight")
+end
+
 -- Real 95-degree hinged swinging door with frame trim, panels & doorknobs (solid, never ghosted!)
 local function attachHingedDoor(parentModel, doorW, doorH, centerCF, doorCol, frameCol, isGlassDoor)
 	local trimT = 0.36
@@ -947,6 +1465,16 @@ local function attachHingedDoor(parentModel, doorW, doorH, centerCF, doorCol, fr
 		busy = true
 		isOpen = not isOpen
 		prompt.ActionText = isOpen and "Close Door" or "Open Door"
+		do
+			local ds = Instance.new("Sound")
+			ds.SoundId = "rbxassetid://9120839174"
+			ds.Volume = 0.55
+			ds.PlaybackSpeed = isOpen and 0.96 or 1.08
+			ds.RollOffMaxDistance = 42
+			ds.Parent = leaf
+			ds:Play()
+			game:GetService("Debris"):AddItem(ds, 2.2)
+		end
 		leaf.CanCollide = false
 		local startAng = currentAngle
 		local targetAng = isOpen and -95 or 0
@@ -1174,32 +1702,34 @@ local function furnishPrebuiltBuilding(folderName, child)
 		makeStructPart(child, "TippedStool", Vector3.new(1.5, 1.8, 1.5), baseCF * CFrame.new(4.2, 0.75, 2.6) * CFrame.Angles(math.rad(86), math.rad(40), 0), woodDark, Enum.Material.Wood, false)
 		addFlickerCeilingLight(child, CFrame.new(fx, ceilY - 0.35, fz), Vector3.new(1.2, 0.9, 1.2), Color3.fromRGB(255, 198, 104), Color3.fromRGB(255, 182, 86), 1.55, 26)
 	elseif string.find(lowName, "cabin") then
-		-- Hunter/Forest Cabin: stone fireplace hearth w/ embers, workbench, rustic cot, supply crates
-		makeStructPart(child, "StoneHearth", Vector3.new(5.6, 6.6, 2.6), baseCF * CFrame.new(halfW - 4.4, 3.3, -halfD + 2.1), Color3.fromRGB(82, 84, 88), Enum.Material.Cobblestone, true)
-		local ember = makeStructPart(child, "HearthEmber", Vector3.new(2.6, 0.65, 1.2), baseCF * CFrame.new(halfW - 4.4, 0.55, -halfD + 3.1), Color3.fromRGB(235, 86, 28), Enum.Material.Neon, false)
-		local el = Instance.new("PointLight")
-		el.Color = Color3.fromRGB(255, 114, 42)
-		el.Brightness = 1.5
-		el.Range = 22
-		el:SetAttribute("BaseBrightness", 1.5)
-		el.Parent = ember
-		CollectionService:AddTag(el, "FlickerLight")
-		makeStructPart(child, "HunterBench", Vector3.new(2.4, 3.0, 6.4), baseCF * CFrame.new(-halfW + 2.4, 1.5, -1.6), woodMid, Enum.Material.WoodPlanks, true)
-		makeStructPart(child, "CabinCot", Vector3.new(3.2, 1.5, 6.2), baseCF * CFrame.new(-halfW + 5.4, 0.75, -halfD + 4.2), woodDark, Enum.Material.Wood, true)
-		makeStructPart(child, "CabinBlanket", Vector3.new(2.9, 0.45, 5.8), baseCF * CFrame.new(-halfW + 5.4, 1.7, -halfD + 4.2), Color3.fromRGB(96, 46, 42), Enum.Material.Fabric, false)
-		makeStructPart(child, "CabinCrate", Vector3.new(2.6, 2.4, 2.6), baseCF * CFrame.new(halfW - 2.6, 1.2, 1.8), woodMid, Enum.Material.WoodPlanks, true)
-		makeStructPart(child, "CabinRug", Vector3.new(6.0, 0.05, 4.6), baseCF * CFrame.new(0, 0.03, 1.5), Color3.fromRGB(86, 52, 42), Enum.Material.Fabric, false)
-		addFlickerCeilingLight(child, CFrame.new(fx, ceilY - 0.35, fz), Vector3.new(0.9, 0.9, 0.9), Color3.fromRGB(255, 184, 88), Color3.fromRGB(255, 168, 76), 1.45, 25)
+		-- Cozy Upgraded Hunter/Forest Cabin: pitched gable roof, framed windows w/ curtains, detailed stone fireplace, posted bed, 4-legged dining table & chair, populated bookcase, braided rug & hanging iron lantern!
+		dressPrebuiltHouseArchitecture(child, fx, floorTopY, ceilY, fz, W, D, true)
+		addStoneFireplace(child, baseCF * CFrame.new(halfW - 4.0, 0, -halfD + 1.85), ceilY - floorTopY)
+		addCozyBed(child, baseCF * CFrame.new(-halfW + 3.0, 0, -halfD + 4.0), Color3.fromRGB(128, 52, 44))
+		-- Small bedside nightstand + lantern book
+		makeStructPart(child, "Nightstand", Vector3.new(1.8, 2.0, 1.8), baseCF * CFrame.new(-halfW + 6.0, 1.0, -halfD + 2.0), woodDark, Enum.Material.Wood, true)
+		makeStructPart(child, "NightstandLamp", Vector3.new(0.45, 0.62, 0.45), baseCF * CFrame.new(-halfW + 6.0, 2.31, -halfD + 2.0), Color3.fromRGB(255, 206, 128), Enum.Material.Neon, false)
+		-- 4-legged dining/work table + chair on right-front side (keeping center AmmoSpawn at (0, 1.5, -2) completely clear!)
+		addWoodTableAndChair(child, baseCF * CFrame.new(halfW - 3.1, 0, 2.6), CFrame.new(-2.1, 0, 0) * CFrame.Angles(0, math.rad(-90), 0))
+		-- Populated bookcase on left-front corner + banded supply chest
+		addPopulatedBookshelf(child, baseCF * CFrame.new(-halfW + 3.2, 0, halfD - 2.0) * CFrame.Angles(0, math.rad(180), 0))
+		makeStructPart(child, "CabinChest", Vector3.new(2.8, 1.7, 1.9), baseCF * CFrame.new(-halfW + 2.6, 0.85, 2.8), woodMid, Enum.Material.WoodPlanks, true)
+		makeStructPart(child, "ChestBandL", Vector3.new(0.18, 1.74, 1.96), baseCF * CFrame.new(-halfW + 1.7, 0.85, 2.8), Color3.fromRGB(52, 56, 62), Enum.Material.Metal, false)
+		makeStructPart(child, "ChestBandR", Vector3.new(0.18, 1.74, 1.96), baseCF * CFrame.new(-halfW + 3.5, 0.85, 2.8), Color3.fromRGB(52, 56, 62), Enum.Material.Metal, false)
+		-- Framed landscape painting on back wall & warm braided floor rug
+		addFramedWallArt(child, baseCF * CFrame.new(-0.5, 5.6, -halfD + 0.72), 3.4, 2.3, Color3.fromRGB(82, 114, 96))
+		addBraidedRug(child, baseCF * CFrame.new(0, 0, 1.2), 6.6, 5.0, Color3.fromRGB(108, 48, 38), Color3.fromRGB(152, 102, 64))
+		addHangingLanternFixture(child, ceilY, fx, fz, Color3.fromRGB(255, 194, 110), 1.65, 29)
 	else
-		-- Village House: bed, dining table + chairs (one knocked down), dresser/bookshelf, rug, lantern
-		makeStructPart(child, "HouseBedFrame", Vector3.new(3.4, 1.4, 6.2), baseCF * CFrame.new(-halfW + 3.0, 0.7, -halfD + 4.2), woodDark, Enum.Material.Wood, true)
-		makeStructPart(child, "HouseMattress", Vector3.new(3.1, 0.55, 5.8), baseCF * CFrame.new(-halfW + 3.0, 1.65, -halfD + 4.2), Color3.fromRGB(162, 152, 138), Enum.Material.Fabric, false)
-		makeStructPart(child, "HousePillow", Vector3.new(2.2, 0.4, 1.1), baseCF * CFrame.new(-halfW + 3.0, 2.08, -halfD + 1.9), Color3.fromRGB(204, 202, 194), Enum.Material.Fabric, false)
-		makeStructPart(child, "DiningTable", Vector3.new(3.2, 2.8, 4.6), baseCF * CFrame.new(halfW - 3.2, 1.4, -0.6), woodMid, Enum.Material.Wood, true)
-		makeStructPart(child, "FallenChair", Vector3.new(1.7, 1.8, 1.7), baseCF * CFrame.new(halfW - 5.8, 0.85, 0.2) * CFrame.Angles(math.rad(84), math.rad(-25), 0), woodDark, Enum.Material.Wood, false)
-		makeStructPart(child, "Bookshelf", Vector3.new(4.2, 6.0, 1.8), baseCF * CFrame.new(halfW - 3.6, 3.0, -halfD + 1.8), woodDark, Enum.Material.Wood, true)
-		makeStructPart(child, "WornRug", Vector3.new(5.6, 0.05, 4.2), baseCF * CFrame.new(0, 0.03, 1.2), Color3.fromRGB(78, 46, 42), Enum.Material.Fabric, false)
-		addFlickerCeilingLight(child, baseCF * CFrame.new(halfW - 3.2, 3.25, -0.6), Vector3.new(0.7, 0.9, 0.7), Color3.fromRGB(255, 184, 88), Color3.fromRGB(255, 168, 76), 1.4, 24)
+		-- Cozy Upgraded Village House: pitched gable roof, framed curtained windows, detailed hearth, posted bed, 4-legged dining table & chairs, populated bookcase, wall painting & hanging iron lantern!
+		dressPrebuiltHouseArchitecture(child, fx, floorTopY, ceilY, fz, W, D, false)
+		addStoneFireplace(child, baseCF * CFrame.new(halfW - 3.6, 0, -halfD + 1.85), ceilY - floorTopY)
+		addCozyBed(child, baseCF * CFrame.new(-halfW + 2.8, 0, -halfD + 3.9), Color3.fromRGB(64, 92, 118))
+		addWoodTableAndChair(child, baseCF * CFrame.new(halfW - 2.9, 0, 2.3), CFrame.new(-2.0, 0, 0) * CFrame.Angles(0, math.rad(-90), 0))
+		addPopulatedBookshelf(child, baseCF * CFrame.new(-halfW + 2.9, 0, halfD - 1.9) * CFrame.Angles(0, math.rad(180), 0))
+		addFramedWallArt(child, baseCF * CFrame.new(-0.6, 5.4, -halfD + 0.72), 3.0, 2.1, Color3.fromRGB(92, 112, 128))
+		addBraidedRug(child, baseCF * CFrame.new(0, 0, 1.0), 5.8, 4.6, Color3.fromRGB(88, 52, 48), Color3.fromRGB(146, 114, 82))
+		addHangingLanternFixture(child, ceilY, fx, fz, Color3.fromRGB(255, 196, 116), 1.60, 27)
 	end
 end
 
@@ -1291,6 +1821,13 @@ local function snapFolderToTerrain(folderName, protectRadius)
 				child:PivotTo(cf + Vector3.new(0, dy, 0))
 				if folderName == "Villages" or folderName == "Cabins" or child.Name == "LabBunker" then
 					addFloorFoundationSkirt(child, padY)
+					-- Paint strictly under the floor as non-grass Ground so tall 3D grass blades NEVER poke up through indoor floors!
+					local fl = child:FindFirstChild("Floor", true)
+					if fl and fl:IsA("BasePart") then
+						pcall(function()
+							terrain:FillBlock(CFrame.new(fl.Position.X, padY - 1.2, fl.Position.Z), Vector3.new(math.max(4, fl.Size.X - 0.6), 3.2, math.max(4, fl.Size.Z - 0.6)), Enum.Material.Ground)
+						end)
+					end
 				end
 				furnishPrebuiltBuilding(folderName, child)
 				local finalPos = Vector3.new(bboxCF.Position.X, padY, bboxCF.Position.Z)
@@ -1379,7 +1916,7 @@ local function sanitizeModel(rootInst)
 end
 
 -- Computes true world-axis-aligned bounding box ignoring any tilted PrimaryPart
-local function computeWorldAABB(model)
+computeWorldAABB = function(model)
 	local minX, minY, minZ = math.huge, math.huge, math.huge
 	local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
 	local found = false
@@ -1528,18 +2065,51 @@ local function ensureEnterableStructure(model, category)
 
 	local isTent = (category == "Tents")
 	local partCount = 0
+	local rawNamedDoorParts = {}
 	local doorParts = {}
 	local doorSet = {}
 	local hasBuiltInSwingDoor = (model:FindFirstChild("SwingDoor", true) ~= nil)
+	local function isNonSolidDecorName(name)
+		local low = string.lower(name or "")
+		return string.find(low, "rug") ~= nil
+			or string.find(low, "carpet") ~= nil
+			or string.find(low, "curtain") ~= nil
+			or string.find(low, "cobweb") ~= nil
+			or string.find(low, "web") ~= nil
+			or string.find(low, "vine") ~= nil
+			or string.find(low, "moss") ~= nil
+			or string.find(low, "grass") ~= nil
+			or string.find(low, "leaf") ~= nil
+			or string.find(low, "leaves") ~= nil
+			or string.find(low, "bush") ~= nil
+			or string.find(low, "blood") ~= nil
+			or string.find(low, "stain") ~= nil
+			or string.find(low, "decal") ~= nil
+			or string.find(low, "paper") ~= nil
+			or string.find(low, "poster") ~= nil
+			or string.find(low, "light") ~= nil
+			or string.find(low, "lamp") ~= nil
+			or string.find(low, "bulb") ~= nil
+	end
+
 	for _, d in ipairs(model:GetDescendants()) do
 		if d:IsA("BasePart") and d.Name ~= "UprightRoot" then
 			partCount += 1
 			d.Anchored = true
 			if d.Transparency >= 0.85 then
 				d.CanCollide = false
-			elseif (not isTent) and (not hasBuiltInSwingDoor) and (isDoorLikeName(d.Name) or (d.Parent and isDoorLikeName(d.Parent.Name))) then
-				table.insert(doorParts, d)
-				doorSet[d] = true
+			else
+				-- Fix Creator Store structural walls/floors/furniture that accidentally shipped with CanCollide = false!
+				if (not d.CanCollide) and (not isNonSolidDecorName(d.Name)) then
+					local maxDim = math.max(d.Size.X, d.Size.Y, d.Size.Z)
+					local minDim = math.min(d.Size.X, d.Size.Y, d.Size.Z)
+					if maxDim >= 2.2 and minDim >= 0.08 then
+						d.CanCollide = true
+					end
+				end
+				if (not isTent) and (not hasBuiltInSwingDoor) and (isDoorLikeName(d.Name) or (d.Parent and isDoorLikeName(d.Parent.Name))) then
+					table.insert(rawNamedDoorParts, d)
+				end
 			end
 		end
 	end
@@ -1556,30 +2126,70 @@ local function ensureEnterableStructure(model, category)
 	end
 
 	-- TENTS: NEVER add "Open/Close Door" prompts and NEVER make tent fabric/tarps turn invisible!
-	-- Make elevated canopy/tarp/cloth meshes pass-through (keeping original solid Transparency!) so players walk straight inside smoothly.
+	-- Keep tent poles/walls SOLID while verifying entrance stays genuinely walkable (only disable oversized Box-collision CSG unions & add solid angled side colliders!).
 	if isTent then
+		local prevParent = model.Parent
+		local savedPivot = model:GetPivot()
+		model:PivotTo(CFrame.new(0, 3600, 0))
+		model.Parent = workspace
+
 		local tCenter, tSz, tMinV = computeWorldAABB(model)
-		local tFloorTrim = computeModelFloorTrim(model, CFrame.new(tCenter), tSz)
+		local tFloorTrim = computeExactMeshBottomTrim(model)
+		model:SetAttribute("TrueFloorTrim", tFloorTrim)
 		local tFloorY = tMinV.Y + tFloorTrim
-		for _, d in ipairs(model:GetDescendants()) do
-			if d:IsA("BasePart") and d.Name ~= "UprightRoot" then
-				local cf, ps = d.CFrame, d.Size
-				local hy = (math.abs(cf.RightVector.Y) * ps.X + math.abs(cf.UpVector.Y) * ps.Y + math.abs(cf.LookVector.Y) * ps.Z) * 0.5
-				local topY = cf.Position.Y + hy
-				local low = string.lower(d.Name)
-				local isLowProp = (topY <= tFloorY + 2.4)
-					or string.find(low, "floor") ~= nil
-					or string.find(low, "ground") ~= nil
-					or string.find(low, "crate") ~= nil
-					or string.find(low, "box") ~= nil
-					or string.find(low, "bed") ~= nil
-					or string.find(low, "mattress") ~= nil
-					or string.find(low, "sleep") ~= nil
-				if not isLowProp then
-					d.CanCollide = false
+
+		-- Keep regular poles, frames, crates & walls SOLID; test if oversized CSG unions block the tent entrance!
+		local opT = OverlapParams.new()
+		opT.FilterType = Enum.RaycastFilterType.Include
+		opT.FilterDescendantsInstances = { model }
+
+		local centerClear = true
+		local centerHits = workspace:GetPartBoundsInBox(CFrame.new(tCenter.X, tFloorY + 2.6, tCenter.Z), Vector3.new(2.4, 3.8, 2.4), opT)
+		local blockingUnions = {}
+		for _, p in ipairs(centerHits) do
+			if p.Name ~= "UprightRoot" and p.CanCollide and p.Transparency < 0.85 then
+				if p:IsA("UnionOperation") or p:IsA("MeshPart") then
+					blockingUnions[p] = true
+					centerClear = false
 				end
 			end
 		end
+		-- Only disable CanCollide on hollow CSG/Mesh unions whose convex hull blocks walking inside the tent, AND add solid sloped side walls!
+		if not centerClear then
+			for uPart in pairs(blockingUnions) do
+				uPart.CanCollide = false
+			end
+			-- Add two thin invisible solid sloped A-frame side colliders so players CANNOT walk through the tent sides while walking smoothly into the open entrance!
+			local runAlongZ = (tSz.Z >= tSz.X)
+			local spanLen = math.max(4, (runAlongZ and tSz.Z or tSz.X) * 0.86)
+			local halfSpanW = math.max(2.4, (runAlongZ and tSz.X or tSz.Z) * 0.44)
+			local tentH = math.clamp((tMinV.Y + tSz.Y) - tFloorY, 4.5, 9.5)
+			local slopeLen = math.sqrt(halfSpanW * halfSpanW + tentH * tentH) * 0.92
+			local slopeAng = math.atan2(halfSpanW, tentH)
+			for _, sideSign in ipairs({ -1, 1 }) do
+				local wallCol = Instance.new("Part")
+				wallCol.Name = "TentSideCollider_" .. (sideSign < 0 and "L" or "R")
+				wallCol.Anchored = true
+				wallCol.CanCollide = true
+				wallCol.CanQuery = false
+				wallCol.CanTouch = false
+				wallCol.CastShadow = false
+				wallCol.Transparency = 1
+				if runAlongZ then
+					wallCol.Size = Vector3.new(0.45, slopeLen, spanLen)
+					wallCol.CFrame = CFrame.new(tCenter.X + sideSign * halfSpanW * 0.56, tFloorY + tentH * 0.48, tCenter.Z)
+						* CFrame.Angles(0, 0, sideSign * slopeAng)
+				else
+					wallCol.Size = Vector3.new(spanLen, slopeLen, 0.45)
+					wallCol.CFrame = CFrame.new(tCenter.X, tFloorY + tentH * 0.48, tCenter.Z + sideSign * halfSpanW * 0.56)
+						* CFrame.Angles(-sideSign * slopeAng, 0, 0)
+				end
+				wallCol.Parent = model
+			end
+		end
+
+		model.Parent = prevParent
+		model:PivotTo(savedPivot)
 		return true
 	end
 
@@ -1589,16 +2199,70 @@ local function ensureEnterableStructure(model, category)
 	model:PivotTo(CFrame.new(0, 3600, 0))
 	model.Parent = workspace
 
-	-- Temporarily open named door parts during reachability probe
+	local center, sz, minV = computeWorldAABB(model)
+	local floorTrim = computeExactMeshBottomTrim(model)
+	model:SetAttribute("TrueFloorTrim", floorTrim)
+	local floorY = minV.Y + floorTrim
+
+	-- Strictly verify candidate named door parts: ONLY real upright standing door leaves (NEVER fallen doors lying flat on the floor, doorframe posts, or lintels!)
+	local function getWorldExtents(part)
+		local cf, ps = part.CFrame, part.Size
+		local wX = math.abs(cf.RightVector.X) * ps.X + math.abs(cf.UpVector.X) * ps.Y + math.abs(cf.LookVector.X) * ps.Z
+		local wY = math.abs(cf.RightVector.Y) * ps.X + math.abs(cf.UpVector.Y) * ps.Y + math.abs(cf.LookVector.Y) * ps.Z
+		local wZ = math.abs(cf.RightVector.Z) * ps.X + math.abs(cf.UpVector.Z) * ps.Y + math.abs(cf.LookVector.Z) * ps.Z
+		return wX, wY, wZ
+	end
+
+	local function isStandingDoorLeaf(part)
+		local wX, wY, wZ = getWorldExtents(part)
+		local hMax = math.max(wX, wZ)
+		local hMin = math.min(wX, wZ)
+		local botY = part.Position.Y - wY * 0.5
+		return wY >= 4.2 and wY <= 11.5
+			and hMax >= 2.0 and hMax <= 7.8
+			and hMin <= 1.8
+			and wY > hMin * 2.2
+			and botY <= floorY + 3.2
+	end
+
+	local standingLeaves = {}
+	for _, rpPart in ipairs(rawNamedDoorParts) do
+		if isStandingDoorLeaf(rpPart) then
+			table.insert(standingLeaves, rpPart)
+			table.insert(doorParts, rpPart)
+			doorSet[rpPart] = true
+		end
+	end
+	-- Attach tiny knobs/handles ONLY if physically touching a verified standing door leaf
+	if #standingLeaves > 0 then
+		for _, rpPart in ipairs(rawNamedDoorParts) do
+			if not doorSet[rpPart] then
+				local wX, wY, wZ = getWorldExtents(rpPart)
+				if math.max(wX, wY, wZ) <= 1.6 then
+					local pPos = rpPart.Position
+					for _, leaf in ipairs(standingLeaves) do
+						local lwX, lwY, lwZ = getWorldExtents(leaf)
+						local lp = leaf.Position
+						if math.abs(pPos.X - lp.X) <= lwX * 0.5 + 0.85
+							and math.abs(pPos.Y - lp.Y) <= lwY * 0.5 + 0.85
+							and math.abs(pPos.Z - lp.Z) <= lwZ * 0.5 + 0.85
+						then
+							table.insert(doorParts, rpPart)
+							doorSet[rpPart] = true
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Temporarily open verified standing door parts during reachability probe
 	local origCollide = {}
 	for _, dp in ipairs(doorParts) do
 		origCollide[dp] = dp.CanCollide
 		dp.CanCollide = false
 	end
-
-	local center, sz, minV = computeWorldAABB(model)
-	local floorTrim = computeModelFloorTrim(model, CFrame.new(center), sz)
-	local floorY = minV.Y + floorTrim
 
 	local op = OverlapParams.new()
 	op.FilterType = Enum.RaycastFilterType.Include
@@ -1744,6 +2408,7 @@ local function ensureEnterableStructure(model, category)
 			isEnterable = testWalkableEntry(false)
 			if isEnterable then
 				for _, rpPart in ipairs(rescued) do
+					table.insert(standingLeaves, rpPart)
 					table.insert(doorParts, rpPart)
 					doorSet[rpPart] = true
 				end
@@ -1793,19 +2458,60 @@ local function ensureEnterableStructure(model, category)
 	model.Parent = prevParent
 	model:PivotTo(savedPivot)
 
-	-- For third-party Creator Store Houses/Hospitals without our built-in SwingDoor, swing verified door leaves open physically (NEVER ghosting transparent!)
-	if (not isTent) and (not hasBuiltInSwingDoor) and #doorParts > 0 then
-		-- Compute a shared hinge pivot on the side edge of the primary door leaf
-		local mainDoor = nil
-		for _, dp in ipairs(doorParts) do
-			if dp.Size.Magnitude >= 2.5 and (not mainDoor or dp.Size.Magnitude > mainDoor.Size.Magnitude) then
-				mainDoor = dp
+	-- For third-party Creator Store Houses/Hospitals without our built-in SwingDoor, swing ONLY verified upright standing door leaves (clustered per doorway)!
+	if (not isTent) and (not hasBuiltInSwingDoor) and #standingLeaves > 0 then
+		-- Group standing leaves into per-doorway clusters (within 6 studs) so distant doors swing independently
+		local clusters = {}
+		for _, leaf in ipairs(standingLeaves) do
+			local placed = false
+			for _, cl in ipairs(clusters) do
+				if (leaf.Position - cl.mainLeaf.Position).Magnitude <= 6.0 then
+					table.insert(cl.parts, leaf)
+					if leaf.Size.Magnitude > cl.mainLeaf.Size.Magnitude then
+						cl.mainLeaf = leaf
+					end
+					placed = true
+					break
+				end
+			end
+			if not placed then
+				table.insert(clusters, { mainLeaf = leaf, parts = { leaf } })
 			end
 		end
-		if mainDoor then
-			local hingeOffset = (mainDoor.Size.X >= mainDoor.Size.Z)
-				and Vector3.new(-mainDoor.Size.X * 0.5, 0, 0)
-				or Vector3.new(0, 0, -mainDoor.Size.Z * 0.5)
+		-- Attach touching hardware (knobs/handles) from doorParts to their nearest door cluster
+		for _, dp in ipairs(doorParts) do
+			local already = false
+			for _, cl in ipairs(clusters) do
+				for _, cp in ipairs(cl.parts) do
+					if cp == dp then
+						already = true
+						break
+					end
+				end
+				if already then break end
+			end
+			if not already then
+				local bestCl, bestD = nil, 5.0
+				for _, cl in ipairs(clusters) do
+					local d = (dp.Position - cl.mainLeaf.Position).Magnitude
+					if d < bestD then
+						bestD = d
+						bestCl = cl
+					end
+				end
+				if bestCl then
+					table.insert(bestCl.parts, dp)
+				end
+			end
+		end
+
+		for _, cl in ipairs(clusters) do
+			local mainDoor = cl.mainLeaf
+			local clParts = cl.parts
+			-- Restore solid collision on verified closed door leaves
+			for _, dp in ipairs(clParts) do
+				dp.CanCollide = true
+			end
 			local isOpen = false
 			local busy = false
 			local currentAngle = 0
@@ -1825,9 +2531,14 @@ local function ensureEnterableStructure(model, category)
 					return
 				end
 				if not closedCFrames then
+					-- Compute true world-vertical hinge edge on the standing leaf AFTER model is placed on terrain!
+					local wX, _, wZ = getWorldExtents(mainDoor)
+					local edgeShift = (wX >= wZ)
+						and Vector3.new(-wX * 0.5, 0, 0)
+						or Vector3.new(0, 0, -wZ * 0.5)
+					hingePivot = CFrame.new(mainDoor.Position + edgeShift)
 					closedCFrames = {}
-					hingePivot = mainDoor.CFrame * CFrame.new(hingeOffset)
-					for _, dp in ipairs(doorParts) do
+					for _, dp in ipairs(clParts) do
 						if dp.Parent then
 							closedCFrames[dp] = hingePivot:ToObjectSpace(dp.CFrame)
 						end
@@ -1836,7 +2547,7 @@ local function ensureEnterableStructure(model, category)
 				busy = true
 				isOpen = not isOpen
 				prompt.ActionText = isOpen and "Close Door" or "Open Door"
-				for _, dp in ipairs(doorParts) do
+				for _, dp in ipairs(clParts) do
 					if dp.Parent then
 						dp.CanCollide = false
 					end
@@ -1860,7 +2571,7 @@ local function ensureEnterableStructure(model, category)
 						end
 						task.wait(0.018)
 					end
-					for _, dp in ipairs(doorParts) do
+					for _, dp in ipairs(clParts) do
 						if dp.Parent then
 							dp.CanCollide = not isOpen
 						end
@@ -2011,14 +2722,13 @@ local function buildFallbackHouse(styleIdx)
 	makeStructPart(m, "PorchPostL", Vector3.new(0.85, h, 0.85), CFrame.new(-w * 0.5 + 0.8, floorTop + h * 0.5, -d * 0.5 - 4.5), roofCol, Enum.Material.Wood, true)
 	makeStructPart(m, "PorchPostR", Vector3.new(0.85, h, 0.85), CFrame.new(w * 0.5 - 0.8, floorTop + h * 0.5, -d * 0.5 - 4.5), roofCol, Enum.Material.Wood, true)
 
-	-- Back & Side walls + dark framed side windows
+	-- Back & Side walls with REAL hollow cut-out see-through windows (no wood blocking glass!)
 	makeStructPart(m, "BackWall", Vector3.new(w, h, 1), CFrame.new(0, floorTop + h * 0.5, d * 0.5), wallCol, wallMat, true)
-	makeStructPart(m, "LeftWall", Vector3.new(1, h, d), CFrame.new(-w * 0.5, floorTop + h * 0.5, 0), wallCol, wallMat, true)
-	makeStructPart(m, "RightWall", Vector3.new(1, h, d), CFrame.new(w * 0.5, floorTop + h * 0.5, 0), wallCol, wallMat, true)
-	for _, sx in ipairs({ -w * 0.5 - 0.55, w * 0.5 + 0.55 }) do
-		makeStructPart(m, "WindowFrame", Vector3.new(0.24, 3.4, 3.8), CFrame.new(sx, floorTop + 5.6, 0), trimCol, Enum.Material.Wood, false)
-		makeStructPart(m, "WindowGlass", Vector3.new(0.14, 2.9, 3.3), CFrame.new(sx + (sx > 0 and 0.08 or -0.08), floorTop + 5.6, 0), Color3.fromRGB(34, 42, 48), Enum.Material.Glass, false)
-	end
+	local fbLeft = makeStructPart(m, "LeftWall", Vector3.new(1, h, d), CFrame.new(-w * 0.5, floorTop + h * 0.5, 0), wallCol, wallMat, true)
+	local fbRight = makeStructPart(m, "RightWall", Vector3.new(1, h, d), CFrame.new(w * 0.5, floorTop + h * 0.5, 0), wallCol, wallMat, true)
+	local fbCurtCol = isStone and Color3.fromRGB(68, 92, 118) or Color3.fromRGB(128, 56, 46)
+	cutWindowOpeningInWall(m, fbLeft, 0, floorTop + 5.6, 3.8, 3.2, trimCol, true, fbCurtCol, 1)
+	cutWindowOpeningInWall(m, fbRight, 0, floorTop + 5.6, 3.8, 3.2, trimCol, true, fbCurtCol, -1)
 
 	-- Front wall with framed doorway (5.0 wide x 8.0 tall) + solid FrontHeader + Hinged Door
 	local doorW, doorH = 5.0, 8.0
@@ -2051,17 +2761,26 @@ local function buildFallbackHouse(styleIdx)
 		makeStructPart(m, "Chimney", Vector3.new(2.6, h + 7.5, 2.6), CFrame.new(w * 0.5 + 0.8, floorTop + (h + 7.5) * 0.5 - 1.0, 2), Color3.fromRGB(82, 86, 92), Enum.Material.Cobblestone, true)
 	end
 
-	-- Rich Horror Survival Interior Furniture (keeping central walkway completely clear!)
-	makeStructPart(m, "WoodTable", Vector3.new(4.4, 2.8, 3.0), CFrame.new(-5.8, floorTop + 1.4, 2.2), Color3.fromRGB(98, 66, 38), Enum.Material.Wood, true)
-	makeStructPart(m, "ChairUpright", Vector3.new(1.6, 2.2, 1.6), CFrame.new(-5.8, floorTop + 1.1, -0.4), trimCol, Enum.Material.Wood, true)
-	makeStructPart(m, "ChairFallen", Vector3.new(1.6, 2.0, 1.6), CFrame.new(-2.8, floorTop + 0.8, 3.2) * CFrame.Angles(math.rad(84), math.rad(28), 0), trimCol, Enum.Material.Wood, false)
-	makeStructPart(m, "RusticBed", Vector3.new(3.4, 1.4, 6.2), CFrame.new(6.8, floorTop + 0.7, d * 0.5 - 4.0), trimCol, Enum.Material.Wood, true)
-	makeStructPart(m, "BedBlanket", Vector3.new(3.1, 0.5, 5.8), CFrame.new(6.8, floorTop + 1.65, d * 0.5 - 4.0), Color3.fromRGB(98, 52, 46), Enum.Material.Fabric, false)
-	makeStructPart(m, "BedPillow", Vector3.new(2.2, 0.4, 1.1), CFrame.new(6.8, floorTop + 2.08, d * 0.5 - 1.7), Color3.fromRGB(204, 200, 192), Enum.Material.Fabric, false)
-	makeStructPart(m, "Bookshelf", Vector3.new(4.2, 6.2, 1.6), CFrame.new(-5.6, floorTop + 3.1, d * 0.5 - 1.5), trimCol, Enum.Material.Wood, true)
-	makeStructPart(m, "SupplyCrate", Vector3.new(2.6, 2.5, 2.6), CFrame.new(6.8, floorTop + 1.25, -2.6), Color3.fromRGB(116, 82, 46), Enum.Material.WoodPlanks, true)
-	makeStructPart(m, "FloorRug", Vector3.new(5.8, 0.05, 4.4), CFrame.new(0, floorTop + 0.03, 1.0), Color3.fromRGB(82, 46, 40), Enum.Material.Fabric, false)
-	addFlickerCeilingLight(m, CFrame.new(-5.8, floorTop + 3.25, 2.2), Vector3.new(0.7, 0.9, 0.7), Color3.fromRGB(255, 178, 84), Color3.fromRGB(255, 168, 76), 1.45, 24)
+	-- Cozy Detailed Interior Architecture & Furniture (keeping central walkway wide open!)
+	local baseInCF = CFrame.new(0, floorTop, 0)
+	local curtCol = isStone and Color3.fromRGB(68, 92, 118) or Color3.fromRGB(128, 56, 46)
+	-- Interior corner pillars, baseboards, ceiling rafters & curtained interior windows
+	for _, cx in ipairs({ -w * 0.5 + 0.62, w * 0.5 - 0.62 }) do
+		for _, cz in ipairs({ -d * 0.5 + 0.62, d * 0.5 - 0.62 }) do
+			makeStructPart(m, "InCornerBeam", Vector3.new(0.42, h, 0.42), baseInCF * CFrame.new(cx, h * 0.5, cz), trimCol, Enum.Material.Wood, false)
+		end
+	end
+	for rz = -d * 0.5 + 3.0, d * 0.5 - 2.8, 4.0 do
+		makeStructPart(m, "CeilingBeam", Vector3.new(w - 1.2, 0.45, 0.42), CFrame.new(0, wallTop - 0.25, rz), trimCol, Enum.Material.Wood, false)
+	end
+	-- Cozy hearth on back-left, posted bed on back-right, 4-legged dining table + chair on front-left, populated bookcase & braided rug
+	addStoneFireplace(m, baseInCF * CFrame.new(-w * 0.5 + 4.0, 0, d * 0.5 - 1.8) * CFrame.Angles(0, math.rad(180), 0), h)
+	addCozyBed(m, baseInCF * CFrame.new(w * 0.5 - 3.0, 0, d * 0.5 - 4.0) * CFrame.Angles(0, math.rad(180), 0), isStone and Color3.fromRGB(64, 92, 118) or Color3.fromRGB(122, 52, 46))
+	addWoodTableAndChair(m, baseInCF * CFrame.new(-w * 0.5 + 3.0, 0, -2.0), CFrame.new(2.0, 0, 0) * CFrame.Angles(0, math.rad(90), 0))
+	addPopulatedBookshelf(m, baseInCF * CFrame.new(w * 0.5 - 3.0, 0, -d * 0.5 + 1.8))
+	addFramedWallArt(m, baseInCF * CFrame.new(0.8, 5.6, d * 0.5 - 0.65) * CFrame.Angles(0, math.rad(180), 0), 3.2, 2.2, Color3.fromRGB(82, 114, 96))
+	addBraidedRug(m, baseInCF * CFrame.new(0, 0, 0.6), 6.0, 4.8, Color3.fromRGB(102, 48, 38), Color3.fromRGB(148, 102, 66))
+	addHangingLanternFixture(m, wallTop, 0, 0, Color3.fromRGB(255, 194, 112), 1.65, 28)
 	return m
 end
 
@@ -2188,8 +2907,11 @@ local function placeStructureModelOnTerrain(model, category, minDistFromCenter, 
 		local padY
 
 		if category == "Houses" or category == "Hospitals" then
-			-- Smooth grass-blended rectangular pad strictly under building footprint (ZERO raised brown dirt mound!)
+			-- Smooth grass-blended rectangular pad strictly under building footprint, then inset Ground strictly below padY so NO grass or dirt mound pokes indoors!
 			padY = levelTerrainBox(gp.X, bestCandidate.avgY, gp.Z, halfW + 1.4, halfD + 1.4, yaw, 16, bboxSize.Y + 10, Enum.Material.LeafyGrass)
+			pcall(function()
+				terrain:FillBlock(CFrame.new(gp.X, padY - 2.0, gp.Z) * CFrame.Angles(0, yaw, 0), Vector3.new(math.max(4, bboxSize.X - 1.6), 3.4, math.max(4, bboxSize.Z - 1.6)), Enum.Material.Ground)
+			end)
 		elseif category == "Tents" then
 			-- Flush, natural green forest floor strictly under tent tarp (ZERO dirt hill!)
 			padY = levelTerrainBox(gp.X, bestCandidate.avgY, gp.Z, halfW + 0.5, halfD + 0.5, yaw, 10, bboxSize.Y + 4, Enum.Material.LeafyGrass)
@@ -2205,10 +2927,13 @@ local function placeStructureModelOnTerrain(model, category, minDistFromCenter, 
 		local foundDepth = model:GetAttribute("FoundationDepth") or 0
 		local sinkDepth = foundDepth
 		if foundDepth == 0 then
-			if category == "Houses" or category == "Hospitals" or category == "Tents" then
-				sinkDepth = computeModelFloorTrim(model, uprightRefCF, bboxSize) + 0.25
+			local trueTrim = model:GetAttribute("TrueFloorTrim")
+			if trueTrim ~= nil then
+				sinkDepth = trueTrim + (category == "Tents" and 0.22 or 0.14)
+			elseif category == "Houses" or category == "Hospitals" or category == "Tents" then
+				sinkDepth = 0.14
 			else
-				sinkDepth = 0.22
+				sinkDepth = 0.18
 			end
 		end
 
@@ -2268,6 +2993,8 @@ local function placeRandomStructures(category, idPool, targetCount, minDistFromC
 end
 
 -- Spawn a RANDOM SUBSET per match (never all in one map!): 1 Hospital, 4 Houses, 4 Tents, 2 Watchtowers, 4 Wrecked Cars
+loadingStatusVal.Value = "Building structures & landmarks..."
+loadingProgressVal.Value = 0.44
 placeRandomStructures("Hospitals", HOSPITAL_MODEL_IDS, 1, 260, PLAYABLE_RADIUS - 260, 45, buildFallbackHospital)
 placeRandomStructures("Houses", HOUSE_MODEL_IDS, 4, 180, PLAYABLE_RADIUS - 200, 32, buildFallbackHouse)
 placeRandomStructures("Tents", TENT_MODEL_IDS, 4, 150, PLAYABLE_RADIUS - 180, 22, buildFallbackTent)
@@ -2305,6 +3032,18 @@ for _, treeId in ipairs(TREE_MODEL_IDS) do
 			end
 			local multiPart = (#baseParts >= 2)
 
+			-- Bake any non-zero SpecialMesh.Offset directly into Part.CFrame so visible mesh & physical AABB/trunk match 100%!
+			for _, d in ipairs(baseParts) do
+				local sm = d:FindFirstChildOfClass("SpecialMesh")
+				if sm and sm.Offset.Magnitude > 0.05 then
+					d.CFrame = d.CFrame * CFrame.new(sm.Offset)
+					sm.Offset = Vector3.zero
+				end
+			end
+			_, sz = computeWorldAABB(tm)
+
+			local trunkParts = {}
+			local compactTrunkPart = nil
 			for _, d in ipairs(baseParts) do
 				local low = string.lower(d.Name)
 				local isNamedTrunk = string.find(low, "trunk") ~= nil
@@ -2324,6 +3063,12 @@ for _, treeId in ipairs(TREE_MODEL_IDS) do
 				local hasDecal = d:FindFirstChildOfClass("Decal") ~= nil
 				local looksLikeTrunk = isNamedTrunk
 					or (multiPart and (not isNamedFoliage) and (not hasDecal) and d.Transparency <= 0.05 and d.Size.Y > math.max(d.Size.X, d.Size.Z) * 1.25)
+				if looksLikeTrunk then
+					table.insert(trunkParts, d)
+					if (not d:IsA("MeshPart")) and math.max(d.Size.X, d.Size.Z) <= 10 and d.Size.Y >= 8 then
+						compactTrunkPart = d
+					end
+				end
 				local isFoliage = (not looksLikeTrunk) and (
 					isNamedFoliage
 					or d.Transparency > 0.05
@@ -2402,9 +3147,86 @@ for _, treeId in ipairs(TREE_MODEL_IDS) do
 				end
 			end
 
+			-- Measure exact ground-level trunk XZ center & trunk diameter once per tree template so solid TrunkCollider fits the REAL visible trunk!
+			local trunkOffX, trunkOffZ, trunkDia = 0, 0, 3.4
+			do
+				local prevP = tm.Parent
+				local savedPiv = tm:GetPivot()
+				tm:PivotTo(CFrame.new(0, 3600, 0))
+				tm.Parent = workspace
+				local tc, tsz, tmin = computeWorldAABB(tm)
+
+				if compactTrunkPart then
+					-- Direct exact measurement for Part trunks (e.g. SpecialMesh trees whose offset was just baked!)
+					local sm = compactTrunkPart:FindFirstChildOfClass("SpecialMesh")
+					local scXZ = sm and math.max(sm.Scale.X, sm.Scale.Z) or 1.0
+					trunkOffX = compactTrunkPart.Position.X - tc.X
+					trunkOffZ = compactTrunkPart.Position.Z - tc.Z
+					trunkDia = math.clamp(math.max(compactTrunkPart.Size.X, compactTrunkPart.Size.Z) * scXZ * 0.94, 2.4, 6.4)
+				else
+					-- Fine 25x25 upward raycast STRICTLY on trunk parts (ignoring Leaves!) keeping only lowest ground-contact stump hits!
+					local queryTargets = (#trunkParts > 0) and trunkParts or baseParts
+					local savedQ = {}
+					for _, d in ipairs(baseParts) do
+						savedQ[d] = d.CanQuery
+						d.CanQuery = false
+					end
+					for _, d in ipairs(queryTargets) do
+						d.CanQuery = true
+					end
+					local trp = RaycastParams.new()
+					trp.FilterType = Enum.RaycastFilterType.Include
+					trp.FilterDescendantsInstances = queryTargets
+					local hits = {}
+					local minHitY = math.huge
+					local gridN = 25
+					for ix = 0, gridN - 1 do
+						local rx = tmin.X + ((ix + 0.5) / gridN) * tsz.X
+						for iz = 0, gridN - 1 do
+							local rz = tmin.Z + ((iz + 0.5) / gridN) * tsz.Z
+							local res = workspace:Raycast(Vector3.new(rx, tmin.Y - 3, rz), Vector3.new(0, tsz.Y + 6, 0), trp)
+							if res then
+								table.insert(hits, res.Position)
+								if res.Position.Y < minHitY then
+									minHitY = res.Position.Y
+								end
+							end
+						end
+					end
+					for d, pq in pairs(savedQ) do
+						d.CanQuery = pq
+					end
+					if #hits >= 1 then
+						local sumX, sumZ, cnt = 0, 0, 0
+						local minHX, maxHX, minHZ, maxHZ = math.huge, -math.huge, math.huge, -math.huge
+						local baseBandY = minHitY + 1.35
+						for _, hp in ipairs(hits) do
+							if hp.Y <= baseBandY then
+								sumX += hp.X
+								sumZ += hp.Z
+								cnt += 1
+								if hp.X < minHX then minHX = hp.X end
+								if hp.X > maxHX then maxHX = hp.X end
+								if hp.Z < minHZ then minHZ = hp.Z end
+								if hp.Z > maxHZ then maxHZ = hp.Z end
+							end
+						end
+						if cnt >= 1 then
+							trunkOffX = (sumX / cnt) - tc.X
+							trunkOffZ = (sumZ / cnt) - tc.Z
+							local estSpan = ((maxHX - minHX) + (maxHZ - minHZ)) * 0.5
+							trunkDia = math.clamp(math.max(estSpan * 0.92, 3.2), 2.8, 6.4)
+						end
+					end
+				end
+
+				tm.Parent = prevP
+				tm:PivotTo(savedPiv)
+			end
+
 			local aspect = sz.Y / math.max(1, math.max(sz.X, sz.Z))
 			local isConicalPine = hasPineName or ((not hasNonPineName) and aspect >= 1.24)
-			local entry = { model = tm, height = sz.Y }
+			local entry = { model = tm, height = sz.Y, trunkOffX = trunkOffX, trunkOffZ = trunkOffZ, trunkDia = trunkDia }
 			if isConicalPine then
 				table.insert(pineTemplates, entry)
 			else
@@ -2531,6 +3353,8 @@ for _ = 1, 110 do
 end
 
 -- 960 Dense Interior Trees + 780 Towering Perimeter Mountain Trees (covering the entire map-edge mountains!)
+loadingStatusVal.Value = "Planting dense forest..."
+loadingProgressVal.Value = 0.68
 local PYRAMID_QUADS = {
 	{ off = Vector3.new(-0.5, 0,  0.5), yaw = 0 },
 	{ off = Vector3.new( 0.5, 0,  0.5), yaw = math.pi * 0.5 },
@@ -2553,8 +3377,9 @@ local function spawnSingleForestTree(groundPos, minH, maxH, sinkDepth, isBackdro
 		local pivot = model:GetPivot()
 		local uprightRefCF = CFrame.new(aabbCenter)
 		local localPivotOffset = uprightRefCF:ToObjectSpace(pivot)
+		local treeYaw = rng:NextNumber(0, math.pi * 2)
 		local targetCenterY = groundPos.Y + (bboxSize.Y * 0.5) - sinkDepth
-		local targetUprightCF = CFrame.new(groundPos.X, targetCenterY, groundPos.Z) * CFrame.Angles(0, rng:NextNumber(0, math.pi * 2), 0)
+		local targetUprightCF = CFrame.new(groundPos.X, targetCenterY, groundPos.Z) * CFrame.Angles(0, treeYaw, 0)
 		model:PivotTo(targetUprightCF * localPivotOffset)
 		if isBackdropRim then
 			for _, d in ipairs(model:GetDescendants()) do
@@ -2566,15 +3391,22 @@ local function spawnSingleForestTree(groundPos, minH, maxH, sinkDepth, isBackdro
 				end
 			end
 		else
-			-- Invisible non-collidable ChopHitbox so Axe chopping ALWAYS hits every tree while player walks freely!
+			-- Solid vertical Trunk Collider & Chop Hitbox aligned cleanly to the REAL trunk center (solid trunk, zero invisible leaf walls!)
+			local offX = (tpl.trunkOffX or 0) * scaleFactor
+			local offZ = (tpl.trunkOffZ or 0) * scaleFactor
+			local rotOff = CFrame.Angles(0, treeYaw, 0):VectorToWorldSpace(Vector3.new(offX, 0, offZ))
+			local trunkX = groundPos.X + rotOff.X
+			local trunkZ = groundPos.Z + rotOff.Z
+			local dia = math.clamp((tpl.trunkDia or 3.4) * scaleFactor, 2.8, 6.8)
+
 			local chopHitbox = Instance.new("Part")
 			chopHitbox.Name = "ChopHitbox"
 			chopHitbox.Shape = Enum.PartType.Cylinder
-			chopHitbox.Size = Vector3.new(12, 3.6, 3.6)
-			chopHitbox.CFrame = CFrame.new(groundPos.X, groundPos.Y + 5.0, groundPos.Z) * CFrame.Angles(0, 0, math.rad(90))
+			chopHitbox.Size = Vector3.new(18, dia, dia)
+			chopHitbox.CFrame = CFrame.new(trunkX, groundPos.Y + 7.5, trunkZ) * CFrame.Angles(0, 0, math.rad(90))
 			chopHitbox.Transparency = 1
 			chopHitbox.Anchored = true
-			chopHitbox.CanCollide = false
+			chopHitbox.CanCollide = true
 			chopHitbox.CanTouch = false
 			chopHitbox.CanQuery = true
 			chopHitbox.CastShadow = false
@@ -3565,5 +4397,61 @@ do
 end
 
 workspace:SetAttribute("PropsReady", true)
+
+-- Wait for arriving party members (brief smooth grace for solo/Studio so Loading screen finishes cleanly)
+loadingStatusVal.Value = "Waiting for players..."
+loadingProgressVal.Value = 0.90
+do
+	local waitStart = os.clock()
+	local maxWait = (expectedPartySize > 1) and 8.0 or 1.4
+	while (os.clock() - waitStart) < maxWait do
+		local curPlayers = Players:GetPlayers()
+		local allSpawned = (#curPlayers >= expectedPartySize)
+		if allSpawned then
+			for _, p in ipairs(curPlayers) do
+				if not (p.Character and p.Character:FindFirstChild("HumanoidRootPart")) then
+					allSpawned = false
+					break
+				end
+			end
+		end
+		if allSpawned and (os.clock() - waitStart) >= 0.8 then
+			break
+		end
+		loadingProgressVal.Value = math.min(0.98, 0.90 + ((os.clock() - waitStart) / math.max(0.5, maxWait)) * 0.08)
+		task.wait(0.15)
+	end
+end
+
+-- Place every loaded player safely onto finished spawn ground, unfreeze, and START the match!
+local spawnGround = sampleGround(0, 0, true) or Vector3.new(0, 12, 0)
+for idx, p in ipairs(Players:GetPlayers()) do
+	local ch = p.Character
+	local r = ch and ch:FindFirstChild("HumanoidRootPart")
+	local h = ch and ch:FindFirstChildOfClass("Humanoid")
+	if r then
+		local ang = ((idx - 1) / math.max(1, #Players:GetPlayers())) * math.pi * 2
+		local sp = sampleGround(math.cos(ang) * 4.5, math.sin(ang) * 4.5, true) or spawnGround
+		r.AssemblyLinearVelocity = Vector3.zero
+		r.CFrame = CFrame.new(sp + Vector3.new(0, 3.6, 0))
+		r.Anchored = false
+		frozenRoots[r] = nil
+	end
+	if h then
+		h.WalkSpeed = 16
+		h.JumpPower = 50
+	end
+end
+for r in pairs(frozenRoots) do
+	if r and r.Parent then
+		r.Anchored = false
+	end
+end
+table.clear(frozenRoots)
+
+loadingStatusVal.Value = "Starting match..."
+loadingProgressVal.Value = 1.0
+gameReadyVal.Value = true
+
 
 

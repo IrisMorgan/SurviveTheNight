@@ -13,14 +13,16 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
 local CollectionService = game:GetService("CollectionService")
 local Debris = game:GetService("Debris")
 local InsertService = game:GetService("InsertService")
 
-local MAX_SLOTS = 12
+local MAX_SLOTS = 24
+local MAX_AMMO_STACK = 100
 local SHOTGUN_SPAWN_CHANCE = 0.3
-local AMMO_PER_PICKUP = { 3, 6 }
+local AMMO_PER_PICKUP = 15
 local CRAFTING_TABLE_RANGE = 18
 
 local WEAPONS = {
@@ -127,7 +129,7 @@ local WEAPONS = {
 	},
 	IronAxe = {
 		display = "Iron Axe", kind = "melee", tier = "table", order = 20,
-		modelIds = { 13074348727 },
+		-- Use crisp solid 3D procedural Iron Axe (previous mesh asset 13074348727 rendered as an invisible flat slab!)
 		damage = 45, range = 7.0, cooldown = 0.90, durability = 85,
 		canChop = true, chopPower = 3, canMine = true, minePower = 2,
 		size = Vector3.new(0.4, 3.4, 1.4), color = Color3.fromRGB(70, 75, 85),
@@ -182,9 +184,9 @@ local WEAPONS = {
 		size = Vector3.new(0.28, 4.8, 0.68), color = Color3.fromRGB(112, 116, 128),
 	},
 	Katana = {
-		display = "Samurai Katana", kind = "melee", samuraiWeapon = true,
+		display = "Samurai Katana", kind = "melee", samuraiWeapon = true, infiniteDurability = true,
 		modelIds = { 129287147968372 },
-		damage = 38, range = 8.4, cooldown = 0.62, durability = 95,
+		damage = 38, range = 8.4, cooldown = 0.62,
 		canChop = false, canMine = false,
 		size = Vector3.new(0.22, 4.8, 0.44), color = Color3.fromRGB(214, 220, 232),
 	},
@@ -219,13 +221,15 @@ local WEAPONS = {
 	Pistol = {
 		display = "Pistol", kind = "gun",
 		modelIds = { 8640678553 },
-		damage = 40, range = 200, cooldown = 0.45, startAmmo = 6, noiseRange = 100,
+		damage = 50, headshotMult = 1.75, range = 200, cooldown = 0.45,
+		startAmmo = 6, magSize = 6, reloadTime = 1.6, durability = 500, noiseRange = 100,
 		size = Vector3.new(0.3, 0.8, 1.2), color = Color3.fromRGB(30, 30, 30),
 	},
 	Shotgun = {
 		display = "Shotgun", kind = "gun",
 		modelIds = { 178785159 },
-		damage = 90, range = 40, cooldown = 1.2, startAmmo = 4, noiseRange = 135,
+		damage = 90, headshotMult = 1.75, range = 40, cooldown = 1.2,
+		startAmmo = 4, magSize = 4, reloadTime = 2.2, durability = 500, noiseRange = 135,
 		size = Vector3.new(0.3, 0.6, 3.0), color = Color3.fromRGB(60, 40, 25),
 	},
 }
@@ -248,12 +252,15 @@ local function getOrCreateRemote(name)
 end
 local craftEvent = getOrCreateRemote("Craft")
 local shootEvent = getOrCreateRemote("Shoot")
+local reloadGunEvent = getOrCreateRemote("ReloadGun")
 local noticeEvent = getOrCreateRemote("Notice")
 local gunshotEffectEvent = getOrCreateRemote("GunshotEffect")
 local openCraftingEvent = getOrCreateRemote("OpenCrafting")
 local useMedicineEvent = getOrCreateRemote("UseMedicine")
 local dropItemEvent = getOrCreateRemote("DropItem")
 local resourceHitEffectEvent = getOrCreateRemote("ResourceHitEffect")
+local zombieDamageEffectEvent = getOrCreateRemote("ZombieDamageEffect")
+local adminCommandEvent = getOrCreateRemote("AdminCommand")
 
 local droppedFolder = workspace:FindFirstChild("DroppedItems")
 if not droppedFolder then
@@ -346,7 +353,7 @@ local function isStackableResourceTool(tool)
 		return false
 	end
 	local k = tool:GetAttribute("Kind")
-	return (k == "material" or k == "food")
+	return (k == "material" or k == "food" or k == "ammo")
 end
 
 local function countInventorySlots(player)
@@ -390,12 +397,96 @@ local function getZombieFromPart(part)
 	return model
 end
 
-local function damageZombie(player, zombieHumanoid, amount, isGun)
+local SFX = {
+	PistolShot = "rbxassetid://127604219525464",
+	ShotgunShot = "rbxassetid://105957452442584",
+	PistolReload = "rbxassetid://139798971373512",
+	ShotgunReload = "rbxassetid://9112910245",
+	GunEmpty = "rbxassetid://83197609745840",
+	SwordSlash = "rbxassetid://125132253621935",
+	KnifeSlash = "rbxassetid://96278024968375",
+	SpearThrust = "rbxassetid://93146951589332",
+	AxeSwing = "rbxassetid://9126229255",
+	ToolSwing = "rbxassetid://111254855668531",
+	MeleeHit = "rbxassetid://135119591308242",
+	BulletHit = "rbxassetid://114947970703916",
+	CritHit = "rbxassetid://135728250570651",
+	TreeChops = {
+		"rbxassetid://9120808574",
+		"rbxassetid://9120811299",
+		"rbxassetid://9120809592",
+	},
+	TreeFall = "rbxassetid://6972249696",
+	WoodSplinter = "rbxassetid://9120963881",
+	RockHit = "rbxassetid://9118627392",
+	PickaxeClink = "rbxassetid://9116652038",
+	RockBreak = "rbxassetid://7158347304",
+	RockCrumble = "rbxassetid://9118587698",
+	BuildHammer = "rbxassetid://9114756916",
+	DoorCreak = "rbxassetid://9120839174",
+	HealBandage = "rbxassetid://71514529838332",
+	ToolBreak = "rbxassetid://9120826936",
+	CampfireLoop = "rbxassetid://9118030832",
+}
+
+local function playWorldSFX(posOrParent, soundId, vol, pitch, maxDist)
+	if not soundId or soundId == "" then
+		return
+	end
+	if typeof(posOrParent) == "Vector3" then
+		local holder = Instance.new("Part")
+		holder.Name = "SFXAnchor"
+		holder.Anchored = true
+		holder.CanCollide = false
+		holder.CanQuery = false
+		holder.CanTouch = false
+		holder.Transparency = 1
+		holder.Size = Vector3.new(0.2, 0.2, 0.2)
+		holder.CFrame = CFrame.new(posOrParent)
+		holder.Parent = workspace
+		local s = Instance.new("Sound")
+		s.SoundId = soundId
+		s.Volume = vol or 0.7
+		s.PlaybackSpeed = pitch or 1.0
+		s.RollOffMaxDistance = maxDist or 85
+		s.Parent = holder
+		s:Play()
+		Debris:AddItem(holder, 4.5)
+	elseif typeof(posOrParent) == "Instance" and posOrParent.Parent then
+		local s = Instance.new("Sound")
+		s.SoundId = soundId
+		s.Volume = vol or 0.7
+		s.PlaybackSpeed = pitch or 1.0
+		s.RollOffMaxDistance = maxDist or 85
+		s.Parent = posOrParent
+		s:Play()
+		Debris:AddItem(s, 4.5)
+	end
+end
+
+local function damageZombie(player, zombieHumanoid, amount, isGun, hitPos, isCrit)
 	if not zombieHumanoid or zombieHumanoid.Health <= 0 then
 		return
 	end
 	local wasAlive = zombieHumanoid.Health > 0
-	zombieHumanoid:TakeDamage(amount)
+	local dealt = math.max(1, math.floor(amount + 0.5))
+	zombieHumanoid:TakeDamage(dealt)
+	local zModel = zombieHumanoid.Parent
+	local popPos = hitPos
+	if not popPos and zModel then
+		local h = zModel:FindFirstChild("Head") or zModel:FindFirstChild("HumanoidRootPart")
+		if h and h:IsA("BasePart") then
+			popPos = h.Position + Vector3.new(0, 0.6, 0)
+		end
+	end
+	if popPos then
+		zombieDamageEffectEvent:FireAllClients(popPos, dealt, isCrit == true)
+		playWorldSFX(popPos, isGun and SFX.BulletHit or SFX.MeleeHit, isGun and 0.65 or 0.75, math.random(92, 108) / 100, 70)
+		if isCrit then
+			local pRoot = player and player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			playWorldSFX(pRoot or popPos, SFX.CritHit, 0.85, 1.22, 65)
+		end
+	end
 	if wasAlive and zombieHumanoid.Health <= 0 then
 		classProgressEvent:Fire(player, "KillZombie", 1)
 		if isGun then
@@ -430,12 +521,18 @@ local function hitResource(player, obj, kind, info, hitPos)
 		local hp = (resourceHP[obj] or 5) - dealt
 		if hitPos then
 			resourceHitEffectEvent:FireAllClients(hitPos, dealt, "Tree")
+			local chopId = SFX.TreeChops[math.random(1, #SFX.TreeChops)]
+			playWorldSFX(hitPos, chopId, 0.82, math.random(92, 108) / 100, 75)
 		end
 		if hp > 0 then
 			resourceHP[obj] = hp
 		else
 			resourceHP[obj] = nil
-			local stats = player:FindFirstChild("leaderstats")
+			if hitPos then
+				playWorldSFX(hitPos, SFX.TreeFall, 0.9, 1.0, 110)
+				playWorldSFX(hitPos, SFX.WoodSplinter, 0.72, 0.96, 85)
+			end
+			local stats = player:FindFirstChild("ResourceBag")
 			local wood = stats and stats:FindFirstChild("Wood")
 			if wood then
 				wood.Value += 3
@@ -458,12 +555,18 @@ local function hitResource(player, obj, kind, info, hitPos)
 		local hp = (resourceHP[obj] or 6) - dealt
 		if hitPos then
 			resourceHitEffectEvent:FireAllClients(hitPos, dealt, "Rock")
+			playWorldSFX(hitPos, SFX.RockHit, 0.76, math.random(92, 110) / 100, 75)
+			playWorldSFX(hitPos, SFX.PickaxeClink, 0.56, math.random(105, 122) / 100, 75)
 		end
 		if hp > 0 then
 			resourceHP[obj] = hp
 		else
 			resourceHP[obj] = nil
-			local stats = player:FindFirstChild("leaderstats")
+			if hitPos then
+				playWorldSFX(hitPos, SFX.RockBreak, 0.92, 1.0, 100)
+				playWorldSFX(hitPos, SFX.RockCrumble, 0.65, 0.95, 80)
+			end
+			local stats = player:FindFirstChild("ResourceBag")
 			local stone = stats and stats:FindFirstChild("Stone")
 			if stone then
 				stone.Value += 2
@@ -650,6 +753,15 @@ local function buildCampfire(baseCFrame, hp)
 	light.Parent = core
 	CollectionService:AddTag(light, "FlickerLight")
 
+	local fireLoop = Instance.new("Sound")
+	fireLoop.Name = "CampfireCrackle"
+	fireLoop.SoundId = SFX.CampfireLoop
+	fireLoop.Volume = 0.24
+	fireLoop.Looped = true
+	fireLoop.RollOffMaxDistance = 30
+	fireLoop.Parent = core
+	fireLoop:Play()
+
 	camp.Parent = structuresFolder
 	CollectionService:AddTag(camp, "Campfire")
 	attachStructureHP(camp, core, "Campfire", hp or 100, 3.2)
@@ -735,51 +847,325 @@ local function buildSurvivalHouse(baseCFrame, buildType, hp)
 	local theme = HOUSE_THEMES[buildType] or HOUSE_THEMES.WoodHouse
 	local house = Instance.new("Model")
 	house.Name = buildType
+	local trimCol = (buildType == "IronHouse") and Color3.fromRGB(40, 44, 52)
+		or ((buildType == "StoneHouse") and Color3.fromRGB(72, 54, 38) or Color3.fromRGB(62, 40, 24))
+	local trimMat = (buildType == "IronHouse") and Enum.Material.Metal or Enum.Material.Wood
 
-	local function part(name, size, offset, mat, col, collide)
+	local function part(name, size, cfOffset, mat, col, collide, shape)
 		local p = Instance.new("Part")
+		p.Name = name
+		if shape then
+			p.Shape = shape
+		end
+		p.Anchored = true
+		p.CanCollide = (collide ~= false)
+		p.Material = mat
+		p.Color = col
+		p.Size = size
+		p.CFrame = baseCFrame * (typeof(cfOffset) == "CFrame" and cfOffset or CFrame.new(cfOffset))
+		p.Parent = house
+		return p
+	end
+
+	local function wedge(name, size, cfOffset, mat, col, collide)
+		local p = Instance.new("WedgePart")
 		p.Name = name
 		p.Anchored = true
 		p.CanCollide = (collide ~= false)
 		p.Material = mat
 		p.Color = col
 		p.Size = size
-		p.CFrame = baseCFrame * CFrame.new(offset)
+		p.CFrame = baseCFrame * cfOffset
 		p.Parent = house
 		return p
 	end
 
-	-- 16x16 enclosed shelter with front doorway facing the builder
-	local floor = part("Floor", Vector3.new(16, 1.0, 16), Vector3.new(0, 0.5, 0), theme.floorMat, theme.floorCol, true)
+	local W, D, H = 16, 16, 10
+	local floorTop = 1.0
+	local wallTop = floorTop + H
+
+	-- Solid raised floor + underground foundation skirt so uneven hills never leave floating edges
+	local floor = part("Floor", Vector3.new(W, 1.0, D), Vector3.new(0, 0.5, 0), theme.floorMat, theme.floorCol, true)
 	house.PrimaryPart = floor
+	part("FoundationSkirt", Vector3.new(W + 0.6, 5.0, D + 0.6), Vector3.new(0, -2.52, 0), Enum.Material.Concrete, Color3.fromRGB(64, 66, 70), true)
+	-- Paint strictly under the floor as non-grass Ground so 3D grass blades never poke indoors
+	pcall(function()
+		workspace.Terrain:FillBlock(baseCFrame * CFrame.new(0, -1.2, 0), Vector3.new(W - 1.2, 3.0, D - 1.2), Enum.Material.Ground)
+	end)
 
-	-- Back, Left, Right solid walls (height 10)
-	part("BackWall", Vector3.new(16, 10, 1.2), Vector3.new(0, 5.8, -7.4), theme.wallMat, theme.wallCol, true)
-	part("LeftWall", Vector3.new(1.2, 10, 16), Vector3.new(-7.4, 5.8, 0), theme.wallMat, theme.wallCol, true)
-	part("RightWall", Vector3.new(1.2, 10, 16), Vector3.new(7.4, 5.8, 0), theme.wallMat, theme.wallCol, true)
+	-- Helper: builds a 4-piece solid wall with a TRUE HOLLOW see-through glass window opening!
+	local function addCutoutWindowWall(baseName, wallCenterOffset, runsAlongZ, span, wallH, thick, winW, winH, winYOffset)
+		local halfSpan = span * 0.5
+		local sideLen = (span - winW) * 0.5
+		local winBot = winYOffset - winH * 0.5
+		local winTop = winYOffset + winH * 0.5
+		local topH = wallH - winTop
+		local wallBaseY = floorTop
 
-	-- Front wall split around a 5-stud wide doorway + header
-	part("FrontLeft", Vector3.new(5.5, 10, 1.2), Vector3.new(-5.25, 5.8, 7.4), theme.wallMat, theme.wallCol, true)
-	part("FrontRight", Vector3.new(5.5, 10, 1.2), Vector3.new(5.25, 5.8, 7.4), theme.wallMat, theme.wallCol, true)
-	part("DoorHeader", Vector3.new(5.2, 2.8, 1.2), Vector3.new(0, 9.4, 7.4), theme.wallMat, theme.wallCol, true)
+		if runsAlongZ then
+			local xPos = wallCenterOffset.X
+			local zCenter = wallCenterOffset.Z
+			part(baseName .. "_A", Vector3.new(thick, wallH, sideLen), Vector3.new(xPos, wallBaseY + wallH * 0.5, zCenter - halfSpan + sideLen * 0.5), theme.wallMat, theme.wallCol, true)
+			part(baseName .. "_B", Vector3.new(thick, wallH, sideLen), Vector3.new(xPos, wallBaseY + wallH * 0.5, zCenter + halfSpan - sideLen * 0.5), theme.wallMat, theme.wallCol, true)
+			part(baseName .. "_Bot", Vector3.new(thick, winBot, winW), Vector3.new(xPos, wallBaseY + winBot * 0.5, zCenter), theme.wallMat, theme.wallCol, true)
+			part(baseName .. "_Top", Vector3.new(thick, topH, winW), Vector3.new(xPos, wallBaseY + winTop + topH * 0.5, zCenter), theme.wallMat, theme.wallCol, true)
+			local wCF = CFrame.new(xPos, wallBaseY + winYOffset, zCenter) * CFrame.Angles(0, math.rad(90), 0)
+			part("WinTop", Vector3.new(winW + 0.44, 0.24, thick + 0.18), wCF * CFrame.new(0, winH * 0.5 + 0.12, 0), trimMat, trimCol, true)
+			part("WinSill", Vector3.new(winW + 0.72, 0.28, thick + 0.42), wCF * CFrame.new(0, -winH * 0.5 - 0.14, 0), trimMat, trimCol, true)
+			part("WinLeft", Vector3.new(0.24, winH, thick + 0.18), wCF * CFrame.new(-winW * 0.5 - 0.12, 0, 0), trimMat, trimCol, true)
+			part("WinRight", Vector3.new(0.24, winH, thick + 0.18), wCF * CFrame.new(winW * 0.5 + 0.12, 0, 0), trimMat, trimCol, true)
+			part("WinBarV", Vector3.new(0.10, winH, 0.18), wCF, trimMat, trimCol, false)
+			part("WinBarH", Vector3.new(winW, 0.10, 0.18), wCF, trimMat, trimCol, false)
+			local g = part("WinGlass", Vector3.new(winW - 0.06, winH - 0.06, 0.12), wCF, Enum.Material.Glass, Color3.fromRGB(168, 212, 232), true)
+			g.Transparency = 0.68
+			g.Reflectance = 0.12
+			g.CastShadow = false
+		else
+			local xCenter = wallCenterOffset.X
+			local zPos = wallCenterOffset.Z
+			part(baseName .. "_A", Vector3.new(sideLen, wallH, thick), Vector3.new(xCenter - halfSpan + sideLen * 0.5, wallBaseY + wallH * 0.5, zPos), theme.wallMat, theme.wallCol, true)
+			part(baseName .. "_B", Vector3.new(sideLen, wallH, thick), Vector3.new(xCenter + halfSpan - sideLen * 0.5, wallBaseY + wallH * 0.5, zPos), theme.wallMat, theme.wallCol, true)
+			part(baseName .. "_Bot", Vector3.new(winW, winBot, thick), Vector3.new(xCenter, wallBaseY + winBot * 0.5, zPos), theme.wallMat, theme.wallCol, true)
+			part(baseName .. "_Top", Vector3.new(winW, topH, thick), Vector3.new(xCenter, wallBaseY + winTop + topH * 0.5, zPos), theme.wallMat, theme.wallCol, true)
+			local wCF = CFrame.new(xCenter, wallBaseY + winYOffset, zPos)
+			part("WinTop", Vector3.new(winW + 0.44, 0.24, thick + 0.18), wCF * CFrame.new(0, winH * 0.5 + 0.12, 0), trimMat, trimCol, true)
+			part("WinSill", Vector3.new(winW + 0.72, 0.28, thick + 0.42), wCF * CFrame.new(0, -winH * 0.5 - 0.14, 0), trimMat, trimCol, true)
+			part("WinLeft", Vector3.new(0.24, winH, thick + 0.18), wCF * CFrame.new(-winW * 0.5 - 0.12, 0, 0), trimMat, trimCol, true)
+			part("WinRight", Vector3.new(0.24, winH, thick + 0.18), wCF * CFrame.new(winW * 0.5 + 0.12, 0, 0), trimMat, trimCol, true)
+			part("WinBarV", Vector3.new(0.10, winH, 0.18), wCF, trimMat, trimCol, false)
+			part("WinBarH", Vector3.new(winW, 0.10, 0.18), wCF, trimMat, trimCol, false)
+			local g = part("WinGlass", Vector3.new(winW - 0.06, winH - 0.06, 0.12), wCF, Enum.Material.Glass, Color3.fromRGB(168, 212, 232), true)
+			g.Transparency = 0.68
+			g.Reflectance = 0.12
+			g.CastShadow = false
+		end
+	end
 
-	-- Roof
-	local roof = part("Roof", Vector3.new(17.6, 1.1, 17.6), Vector3.new(0, 11.2, 0), theme.roofMat, theme.roofCol, true)
+	-- Back, Left, Right walls with REAL hollow transparent glass windows + corner pillars & ceiling rafters!
+	addCutoutWindowWall("BackWall", Vector3.new(0, 0, -7.4), false, W, H, 1.2, 3.6, 3.0, 5.2)
+	addCutoutWindowWall("LeftWall", Vector3.new(-7.4, 0, 0), true, D, H, 1.2, 3.6, 3.0, 5.2)
+	addCutoutWindowWall("RightWall", Vector3.new(7.4, 0, 0), true, D, H, 1.2, 3.6, 3.0, 5.2)
+	for _, cx in ipairs({ -7.8, 7.8 }) do
+		for _, cz in ipairs({ -7.8, 7.8 }) do
+			part("CornerPillar", Vector3.new(0.85, H + 0.6, 0.85), Vector3.new(cx, floorTop + H * 0.5, cz), trimMat, trimCol, false)
+		end
+	end
+	for rz = -5.0, 5.0, 5.0 do
+		part("CeilingBeam", Vector3.new(W - 1.2, 0.45, 0.42), Vector3.new(0, wallTop - 0.22, rz), trimMat, trimCol, false)
+	end
 
-	-- Warm interior hanging lantern
-	local bulb = part("InteriorLamp", Vector3.new(0.8, 0.9, 0.8), Vector3.new(0, 9.8, 0), Enum.Material.Neon, Color3.fromRGB(255, 204, 118), false)
+	-- Front wall split around a 5-stud wide doorway + header + Real Hinged Swinging Door!
+	local doorW, doorH = 5.0, 7.6
+	part("FrontLeft", Vector3.new(5.5, H, 1.2), Vector3.new(-5.25, floorTop + H * 0.5, 7.4), theme.wallMat, theme.wallCol, true)
+	part("FrontRight", Vector3.new(5.5, H, 1.2), Vector3.new(5.25, floorTop + H * 0.5, 7.4), theme.wallMat, theme.wallCol, true)
+	part("DoorHeader", Vector3.new(5.4, H - doorH, 1.2), Vector3.new(0, floorTop + doorH + (H - doorH) * 0.5, 7.4), theme.wallMat, theme.wallCol, true)
+	part("DoorFrameL", Vector3.new(0.32, doorH + 0.3, 1.32), Vector3.new(-doorW * 0.5 - 0.16, floorTop + doorH * 0.5 + 0.15, 7.4), trimMat, trimCol, true)
+	part("DoorFrameR", Vector3.new(0.32, doorH + 0.3, 1.32), Vector3.new(doorW * 0.5 + 0.16, floorTop + doorH * 0.5 + 0.15, 7.4), trimMat, trimCol, true)
+	part("DoorFrameTop", Vector3.new(doorW + 0.64, 0.32, 1.32), Vector3.new(0, floorTop + doorH + 0.16, 7.4), trimMat, trimCol, true)
+	-- Entry threshold step + porch overhang awning
+	part("EntryStep", Vector3.new(6.8, 0.55, 2.4), Vector3.new(0, 0.28, 8.9), trimMat, trimCol, true)
+	part("EntryAwning", Vector3.new(7.4, 0.36, 2.8), CFrame.new(0, floorTop + 8.5, 8.9) * CFrame.Angles(math.rad(14), 0, 0), theme.roofMat, theme.roofCol, false)
+
+	-- Hinged Door Leaf (toggles open/closed with E!)
+	local swing = Instance.new("Model")
+	swing.Name = "SwingDoor"
+	swing.Parent = house
+	local doorCenterCF = baseCFrame * CFrame.new(0, floorTop + doorH * 0.5, 7.4) * CFrame.Angles(0, math.pi, 0)
+	local leafW, leafH = doorW - 0.14, doorH - 0.10
+	local leafCol = (buildType == "IronHouse") and Color3.fromRGB(78, 86, 98) or Color3.fromRGB(92, 58, 34)
+	local leaf = Instance.new("Part")
+	leaf.Name = "DoorLeaf"
+	leaf.Anchored = true
+	leaf.CanCollide = true
+	leaf.Material = (buildType == "IronHouse") and Enum.Material.Metal or Enum.Material.WoodPlanks
+	leaf.Color = leafCol
+	leaf.Size = Vector3.new(leafW, leafH, 0.42)
+	leaf.CFrame = doorCenterCF
+	leaf.Parent = swing
+	local function doorDec(n, sz, rel, c, m, sh)
+		local d = Instance.new("Part")
+		d.Name = n
+		if sh then d.Shape = sh end
+		d.Anchored = true
+		d.CanCollide = false
+		d.Material = m
+		d.Color = c
+		d.Size = sz
+		d.CFrame = doorCenterCF * rel
+		d.Parent = swing
+	end
+	doorDec("BraceTop", Vector3.new(leafW - 0.24, 0.38, 0.48), CFrame.new(0, leafH * 0.28, 0), trimCol, trimMat)
+	doorDec("BraceBot", Vector3.new(leafW - 0.24, 0.38, 0.48), CFrame.new(0, -leafH * 0.28, 0), trimCol, trimMat)
+	doorDec("KnobOut", Vector3.new(0.28, 0.28, 0.28), CFrame.new(leafW * 0.36, -0.35, -0.34), Color3.fromRGB(210, 174, 78), Enum.Material.Metal, Enum.PartType.Ball)
+	doorDec("KnobIn", Vector3.new(0.28, 0.28, 0.28), CFrame.new(leafW * 0.36, -0.35, 0.34), Color3.fromRGB(210, 174, 78), Enum.Material.Metal, Enum.PartType.Ball)
+	local hingeCF = doorCenterCF * CFrame.new(-leafW * 0.5, 0, 0)
+	local hingePin = Instance.new("Part")
+	hingePin.Name = "HingePin"
+	hingePin.Anchored = true
+	hingePin.CanCollide = false
+	hingePin.CanQuery = false
+	hingePin.Transparency = 1
+	hingePin.Size = Vector3.new(0.15, 0.15, 0.15)
+	hingePin.CFrame = hingeCF
+	hingePin.Parent = swing
+	swing.PrimaryPart = hingePin
+	swing.WorldPivot = hingeCF
+	local doorPrompt = Instance.new("ProximityPrompt")
+	doorPrompt.ActionText = "Open Door"
+	doorPrompt.ObjectText = "Door"
+	doorPrompt.HoldDuration = 0
+	doorPrompt.MaxActivationDistance = 9
+	doorPrompt.RequiresLineOfSight = false
+	doorPrompt.Parent = leaf
+	local dOpen, dBusy, dAng, dClosed = false, false, 0, nil
+	doorPrompt.Triggered:Connect(function()
+		if dBusy or not swing.Parent then return end
+		if not dClosed then dClosed = swing:GetPivot() end
+		dBusy = true
+		dOpen = not dOpen
+		doorPrompt.ActionText = dOpen and "Close Door" or "Open Door"
+		playWorldSFX(leaf, SFX.DoorCreak, 0.55, dOpen and 0.96 or 1.08, 42)
+		leaf.CanCollide = false
+		local sAng, tAng = dAng, dOpen and -95 or 0
+		task.spawn(function()
+			for s = 1, 12 do
+				if not swing.Parent then break end
+				local a = s / 12
+				local e = a * a * (3 - 2 * a)
+				dAng = sAng + (tAng - sAng) * e
+				swing:PivotTo(dClosed * CFrame.Angles(0, math.rad(dAng), 0))
+				task.wait(0.018)
+			end
+			if leaf.Parent then leaf.CanCollide = not dOpen end
+			dBusy = false
+		end)
+	end)
+
+	-- Pitched Gable Roof with overhanging eaves & ridge cap (much cozier than a flat box!)
+	local halfW = W * 0.5
+	local pitchRad = math.rad(25)
+	local ridgeH = halfW * math.tan(pitchRad)
+	for _, zEnd in ipairs({ -7.4, 7.4 }) do
+		wedge("GableL", Vector3.new(1.1, ridgeH, halfW), CFrame.new(-halfW * 0.5, wallTop + ridgeH * 0.5, zEnd) * CFrame.Angles(0, math.rad(90), 0), theme.wallMat, theme.wallCol, true)
+		wedge("GableR", Vector3.new(1.1, ridgeH, halfW), CFrame.new(halfW * 0.5, wallTop + ridgeH * 0.5, zEnd) * CFrame.Angles(0, math.rad(-90), 0), theme.wallMat, theme.wallCol, true)
+	end
+	local slopeLen = (halfW + 1.8) / math.cos(pitchRad)
+	local ridgeTopY = wallTop + ridgeH + 0.35
+	local dxMid = slopeLen * 0.5 * math.cos(pitchRad)
+	local dyMid = slopeLen * 0.5 * math.sin(pitchRad)
+	part("RoofLeft", Vector3.new(slopeLen, 0.72, D + 2.6), CFrame.new(-dxMid, ridgeTopY - dyMid, 0) * CFrame.Angles(0, 0, pitchRad), theme.roofMat, theme.roofCol, true)
+	part("RoofRight", Vector3.new(slopeLen, 0.72, D + 2.6), CFrame.new(dxMid, ridgeTopY - dyMid, 0) * CFrame.Angles(0, 0, -pitchRad), theme.roofMat, theme.roofCol, true)
+	local roofRidge = part("RoofRidge", Vector3.new(1.0, 0.8, D + 2.8), Vector3.new(0, ridgeTopY + 0.12, 0), trimMat, trimCol, true)
+
+	-- Cozy Built-in Interior: Wooden Cot w/ Blanket & Pillow, 4-Legged Table w/ Mug, Braided Rug & Iron Hanging Lantern!
+	local cotBase = CFrame.new(-4.8, floorTop, -3.8)
+	part("CotFrame", Vector3.new(3.2, 0.6, 5.8), cotBase * CFrame.new(0, 0.85, 0), Enum.Material.Wood, Color3.fromRGB(72, 46, 26), true)
+	part("CotHeadboard", Vector3.new(3.2, 1.9, 0.24), cotBase * CFrame.new(0, 1.8, -2.85), Enum.Material.WoodPlanks, Color3.fromRGB(98, 66, 38), true)
+	part("CotMattress", Vector3.new(2.95, 0.50, 5.4), cotBase * CFrame.new(0, 1.38, 0), Enum.Material.Fabric, Color3.fromRGB(222, 216, 206), false)
+	part("CotBlanket", Vector3.new(3.05, 0.26, 3.8), cotBase * CFrame.new(0, 1.66, 0.75), Enum.Material.Fabric, Color3.fromRGB(124, 54, 46), false)
+	part("CotPillow", Vector3.new(2.1, 0.38, 1.15), cotBase * CFrame.new(0, 1.82, -1.95), Enum.Material.Fabric, Color3.fromRGB(242, 238, 228), false)
+
+	local tblBase = CFrame.new(4.6, floorTop, -4.4)
+	part("ShelfTableTop", Vector3.new(3.6, 0.26, 2.6), tblBase * CFrame.new(0, 2.65, 0), Enum.Material.WoodPlanks, Color3.fromRGB(114, 78, 44), true)
+	for _, lx in ipairs({ -1.5, 1.5 }) do
+		for _, lz in ipairs({ -1.0, 1.0 }) do
+			part("ShelfTableLeg", Vector3.new(0.24, 2.55, 0.24), tblBase * CFrame.new(lx, 1.28, lz), Enum.Material.Wood, Color3.fromRGB(72, 46, 28), true)
+		end
+	end
+	part("TableMug", Vector3.new(0.42, 0.34, 0.34), tblBase * CFrame.new(-0.8, 3.0, 0.2) * CFrame.Angles(0, 0, math.rad(90)), Enum.Material.SmoothPlastic, Color3.fromRGB(220, 214, 200), false, Enum.PartType.Cylinder)
+	part("TableBook", Vector3.new(0.95, 0.14, 1.2), tblBase * CFrame.new(0.65, 2.86, -0.15) * CFrame.Angles(0, math.rad(14), 0), Enum.Material.Fabric, Color3.fromRGB(64, 92, 68), false)
+
+	-- Braided center floor rug
+	part("RugOuter", Vector3.new(5.4, 0.05, 4.4), Vector3.new(0, floorTop + 0.025, 1.2), Enum.Material.Fabric, Color3.fromRGB(98, 48, 40), false)
+	part("RugInner", Vector3.new(4.5, 0.06, 3.5), Vector3.new(0, floorTop + 0.032, 1.2), Enum.Material.Fabric, Color3.fromRGB(146, 98, 66), false)
+
+	-- Detailed Hanging Iron Lantern from Roof Ridge
+	local ironCol = Color3.fromRGB(36, 38, 44)
+	part("LanternChain", Vector3.new(0.12, 3.6, 0.12), Vector3.new(0, ridgeTopY - 2.0, 0), Enum.Material.Metal, ironCol, false)
+	part("LanternCap", Vector3.new(0.92, 0.18, 0.92), Vector3.new(0, ridgeTopY - 3.85, 0), Enum.Material.Metal, ironCol, false)
+	part("LanternBase", Vector3.new(0.80, 0.16, 0.80), Vector3.new(0, ridgeTopY - 4.65, 0), Enum.Material.Metal, ironCol, false)
+	local bulb = part("InteriorLamp", Vector3.new(0.46, 0.58, 0.46), Vector3.new(0, ridgeTopY - 4.25, 0), Enum.Material.Neon, Color3.fromRGB(255, 212, 128), false)
 	local pl = Instance.new("PointLight")
 	pl.Color = Color3.fromRGB(255, 198, 118)
-	pl.Brightness = 1.8
-	pl.Range = 28
-	pl:SetAttribute("BaseBrightness", 1.8)
+	pl.Brightness = 1.9
+	pl.Range = 30
+	pl.Shadows = true
+	pl:SetAttribute("BaseBrightness", 1.9)
 	pl.Parent = bulb
 	CollectionService:AddTag(pl, "FlickerLight")
 
 	house.Parent = structuresFolder
 	CollectionService:AddTag(house, "SurvivalHouse")
-	attachStructureHP(house, roof, theme.name, hp or 350, 3.5)
+	attachStructureHP(house, roofRidge, theme.name, hp or 350, 3.5)
 	return house
+end
+
+local BUILD_PLACEMENT_SPECS = {
+	CraftingTable = { dist = 7.5,  radius = 3.2, clearance = 4.0 },
+	Campfire      = { dist = 7.5,  radius = 2.8, clearance = 4.5 },
+	WoodFence     = { dist = 8.0,  radius = 5.0, clearance = 3.0 },
+	WoodHouse     = { dist = 15.5, radius = 9.2, clearance = 6.0 },
+	StoneHouse    = { dist = 15.5, radius = 9.2, clearance = 6.0 },
+	IronHouse     = { dist = 15.5, radius = 9.2, clearance = 6.0 },
+}
+
+local STRUCTURE_CHECK_FOLDERS = {
+	"PlayerStructures",
+	"Villages",
+	"Cabins",
+	"AbandonedTents",
+	"SpecialLandmarks",
+	"CustomStructures",
+}
+
+local function checkBuildPlacementClearance(pos, buildType)
+	if math.sqrt(pos.X * pos.X + pos.Z * pos.Z) > 1445 then
+		return false, "Too close to the map edge!"
+	end
+	if pos.Y <= -3.5 then
+		return false, "Cannot place in water!"
+	end
+	local spec = BUILD_PLACEMENT_SPECS[buildType] or { dist = 7.5, radius = 3.2, clearance = 4.0 }
+	local minGap = spec.radius + spec.clearance
+
+	local function isBlockedByInstance(inst)
+		local cf, sz
+		if inst:IsA("Model") then
+			cf, sz = inst:GetBoundingBox()
+		elseif inst:IsA("BasePart") then
+			cf, sz = inst.CFrame, inst.Size
+		else
+			return false
+		end
+		if sz.Magnitude < 1.5 then
+			return false
+		end
+		local halfX = sz.X * 0.5
+		local halfZ = sz.Z * 0.5
+		local qx = math.max(0, math.abs(pos.X - cf.Position.X) - halfX)
+		local qz = math.max(0, math.abs(pos.Z - cf.Position.Z) - halfZ)
+		return (qx * qx + qz * qz) < (minGap * minGap)
+	end
+
+	for _, fname in ipairs(STRUCTURE_CHECK_FOLDERS) do
+		local folder = workspace:FindFirstChild(fname)
+		if folder then
+			for _, child in ipairs(folder:GetChildren()) do
+				if isBlockedByInstance(child) then
+					return false, "Too close to another structure!"
+				end
+			end
+		end
+	end
+	local horrorProps = workspace:FindFirstChild("HorrorProps")
+	if horrorProps then
+		for _, child in ipairs(horrorProps:GetChildren()) do
+			if child.Name == "AbandonedCamp" and isBlockedByInstance(child) then
+				return false, "Too close to an abandoned campsite!"
+			end
+		end
+	end
+	return true, nil
 end
 
 local function setupBuilder(tool, info)
@@ -802,19 +1188,26 @@ local function setupBuilder(tool, info)
 			lookFlat = lookFlat.Unit
 		end
 		local isHouse = (info.buildType == "WoodHouse" or info.buildType == "StoneHouse" or info.buildType == "IronHouse")
-		local dist = isHouse and 14.5 or 7.5
-		local targetXZ = root.Position + lookFlat * dist
+		local spec = BUILD_PLACEMENT_SPECS[info.buildType] or { dist = 7.5 }
+		local targetXZ = root.Position + lookFlat * spec.dist
 		local params = RaycastParams.new()
 		params.FilterType = Enum.RaycastFilterType.Include
 		params.FilterDescendantsInstances = { workspace.Terrain }
 		local res = workspace:Raycast(Vector3.new(targetXZ.X, root.Position.Y + 35, targetXZ.Z), Vector3.new(0, -90, 0), params)
-		if not res or res.Material == Enum.Material.Water then
-			notice(player, "Cannot place " .. info.display .. " here!")
+		if not res or res.Material == Enum.Material.Water or res.Normal.Y < 0.78 then
+			notice(player, "Cannot place " .. info.display .. " on water or steep slope!")
+			return
+		end
+
+		local clearOk, blockReason = checkBuildPlacementClearance(res.Position, info.buildType)
+		if not clearOk then
+			notice(player, blockReason or ("Cannot place " .. info.display .. " here!"))
 			return
 		end
 
 		placing = true
 		local placeCF = CFrame.lookAt(res.Position, res.Position + lookFlat)
+		playWorldSFX(res.Position, SFX.BuildHammer, 0.78, 1.0, 65)
 		if info.buildType == "CraftingTable" then
 			buildCraftingTable(placeCF, info.hp)
 			notice(player, "Placed Crafting Table (150 HP)! Stand nearby or press E to craft.")
@@ -889,6 +1282,7 @@ useMedicineEvent.OnServerEvent:Connect(function(player, action)
 		local bonus = player:GetAttribute("MedicineBonusHeal") or 0
 		local totalHeal = (rec.info.heal or 30) + bonus
 		hum.Health = math.min(hum.MaxHealth, hum.Health + totalHeal)
+		playWorldSFX(char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"), SFX.HealBandage, 0.65, 1.0, 35)
 		notice(player, ("Used %s (+%d HP)"):format(rec.info.display, totalHeal))
 		classProgressEvent:Fire(player, "HealOrRevive", rec.info.questPts or 2)
 		held:Destroy()
@@ -930,6 +1324,22 @@ local function setupMelee(tool, info, weaponId)
 		end
 		lastSwing = now
 		tool:SetAttribute("LastSwingTime", workspace:GetServerTimeNow())
+		do
+			local swingId = SFX.ToolSwing
+			local swingPitch = math.random(94, 108) / 100
+			if weaponId == "AssassinKnife" then
+				swingId = SFX.KnifeSlash
+				swingPitch = math.random(106, 120) / 100
+			elseif weaponId == "Spear" or weaponId == "StoneSpear" then
+				swingId = SFX.SpearThrust
+			elseif weaponId == "WoodAxe" or weaponId == "StoneAxe" or weaponId == "IronAxe" then
+				swingId = SFX.AxeSwing
+				swingPitch = math.random(80, 92) / 100
+			elseif weaponId == "WoodSword" or weaponId == "StoneSword" or weaponId == "IronSword" or weaponId == "HunterSword" or weaponId == "HunterBlade" or weaponId == "Katana" then
+				swingId = SFX.SwordSlash
+			end
+			playWorldSFX(root, swingId, 0.62, swingPitch, 55)
+		end
 
 		local hitSomething = false
 		local dmg = info.damage or 12
@@ -967,7 +1377,9 @@ local function setupMelee(tool, info, weaponId)
 				local offset = zombieRoot.Position - root.Position
 				local inFront = offset.Magnitude > 0 and root.CFrame.LookVector:Dot(offset.Unit) > 0.25
 				if offset.Magnitude <= info.range and inFront then
-					damageZombie(player, zombieHumanoid, dmg, false)
+					local zHead = zombie:FindFirstChild("Head")
+					local hitPt = (zHead and didCrit) and zHead.Position or (zombieRoot.Position + Vector3.new(0, 1.3, 0))
+					damageZombie(player, zombieHumanoid, dmg, false, hitPt, didCrit)
 					hitSomething = true
 				end
 			end
@@ -1017,13 +1429,165 @@ local function setupMelee(tool, info, weaponId)
 			end
 		end
 
-		if hitSomething then
+		if hitSomething and (not info.infiniteDurability) and (tool:GetAttribute("InfiniteDurability") ~= true) then
 			local durability = (tool:GetAttribute("Durability") or 1) - 1
 			tool:SetAttribute("Durability", durability)
 			if durability <= 0 then
+				playWorldSFX(root, SFX.ToolBreak, 0.85, 1.0, 55)
 				notice(player, info.display .. " broke!")
 				tool:Destroy()
 			end
+		end
+	end)
+end
+
+-- Samurai Katana Waist Sheath: hangs cleanly at the left hip while idle/walking/running, quick-draws to hand on slash!
+local function setupKatanaWaistSheath(tool, info)
+	local waistWeld = nil
+	local sayaModel = nil
+	local sheathToken = 0
+	local WAIST_C0 = CFrame.new(-1.02, -0.36, -0.52)
+		* CFrame.Angles(0, math.rad(12), math.rad(8))
+		* CFrame.Angles(math.rad(110), 0, 0)
+
+	local function getRightGrip(char)
+		local rh = char:FindFirstChild("RightHand") or char:FindFirstChild("Right Arm")
+		return rh and rh:FindFirstChild("RightGrip")
+	end
+
+	local function cleanupSheath()
+		sheathToken += 1
+		if waistWeld then
+			waistWeld:Destroy()
+			waistWeld = nil
+		end
+		if sayaModel then
+			sayaModel:Destroy()
+			sayaModel = nil
+		end
+		tool:SetAttribute("KatanaDrawn", false)
+	end
+
+	local function setSheathed(char, sheathed)
+		if not char or not char.Parent then
+			return
+		end
+		local rg = getRightGrip(char)
+		if sheathed then
+			if rg then rg.Enabled = false end
+			if waistWeld then waistWeld.Enabled = true end
+			tool:SetAttribute("KatanaDrawn", false)
+		else
+			if waistWeld then waistWeld.Enabled = false end
+			if rg then rg.Enabled = true end
+			tool:SetAttribute("KatanaDrawn", true)
+		end
+	end
+
+	tool.Equipped:Connect(function()
+		cleanupSheath()
+		local char = tool.Parent
+		local handle = tool:FindFirstChild("Handle")
+		local hipPart = char and (char:FindFirstChild("LowerTorso") or char:FindFirstChild("Torso"))
+		if not char or not handle or not hipPart then
+			return
+		end
+
+		-- Sleek dark lacquered samurai scabbard (Saya) anchored to left waist
+		sayaModel = Instance.new("Model")
+		sayaModel.Name = "KatanaSaya"
+		local body = Instance.new("Part")
+		body.Name = "SayaBody"
+		body.Size = Vector3.new(0.18, 3.65, 0.28)
+		body.Color = Color3.fromRGB(24, 20, 34)
+		body.Material = Enum.Material.SmoothPlastic
+		body.CanCollide = false
+		body.CanQuery = false
+		body.CanTouch = false
+		body.Massless = true
+		body.CFrame = hipPart.CFrame * WAIST_C0 * CFrame.new(0, 2.38, 0)
+		body.Parent = sayaModel
+		local wBody = Instance.new("Weld")
+		wBody.Part0 = hipPart
+		wBody.Part1 = body
+		wBody.C0 = WAIST_C0 * CFrame.new(0, 2.38, 0)
+		wBody.Parent = body
+
+		local collar = Instance.new("Part")
+		collar.Name = "SayaCollar"
+		collar.Size = Vector3.new(0.24, 0.22, 0.34)
+		collar.Color = Color3.fromRGB(168, 92, 246)
+		collar.Material = Enum.Material.Metal
+		collar.CanCollide = false
+		collar.CanQuery = false
+		collar.CanTouch = false
+		collar.Massless = true
+		collar.CFrame = body.CFrame * CFrame.new(0, -1.76, 0)
+		collar.Parent = sayaModel
+		local wCol = Instance.new("WeldConstraint")
+		wCol.Part0 = body
+		wCol.Part1 = collar
+		wCol.Parent = collar
+
+		local cap = Instance.new("Part")
+		cap.Name = "SayaTip"
+		cap.Size = Vector3.new(0.21, 0.24, 0.31)
+		cap.Color = Color3.fromRGB(218, 178, 72)
+		cap.Material = Enum.Material.Metal
+		cap.CanCollide = false
+		cap.CanQuery = false
+		cap.CanTouch = false
+		cap.Massless = true
+		cap.CFrame = body.CFrame * CFrame.new(0, 1.78, 0)
+		cap.Parent = sayaModel
+		local wCap = Instance.new("WeldConstraint")
+		wCap.Part0 = body
+		wCap.Part1 = cap
+		wCap.Parent = cap
+		sayaModel.Parent = char
+
+		waistWeld = Instance.new("Weld")
+		waistWeld.Name = "KatanaWaistWeld"
+		waistWeld.Part0 = hipPart
+		waistWeld.Part1 = handle
+		waistWeld.C0 = WAIST_C0
+		waistWeld.C1 = CFrame.new()
+		waistWeld.Parent = hipPart
+
+		-- Wait 1 heartbeat for Roblox to create RightGrip, then tuck cleanly into hip sheath!
+		local tok = sheathToken
+		task.defer(function()
+			if sheathToken == tok and tool.Parent == char then
+				setSheathed(char, true)
+			end
+		end)
+		task.delay(0.06, function()
+			if sheathToken == tok and tool.Parent == char and tool:GetAttribute("KatanaDrawn") ~= true then
+				setSheathed(char, true)
+			end
+		end)
+	end)
+
+	tool.Activated:Connect(function()
+		local char = tool.Parent
+		if not char or not char:FindFirstChildOfClass("Humanoid") or char:GetAttribute("Downed") then
+			return
+		end
+		sheathToken += 1
+		local myTok = sheathToken
+		setSheathed(char, false)
+		local holdDraw = math.max(0.75, (info.cooldown or 0.62) + 0.28)
+		task.delay(holdDraw, function()
+			if sheathToken == myTok and tool.Parent == char then
+				setSheathed(char, true)
+			end
+		end)
+	end)
+
+	tool.Unequipped:Connect(cleanupSheath)
+	tool.AncestryChanged:Connect(function(_, parent)
+		if not parent then
+			cleanupSheath()
 		end
 	end)
 end
@@ -1058,13 +1622,22 @@ local function setupFlashlightTool(tool, handle)
 	local spot = Instance.new("SpotLight")
 	spot.Name = "FlashlightBeam"
 	spot.Face = Enum.NormalId.Front
-	spot.Angle = 48
-	spot.Range = 95
-	spot.Brightness = 4.2
-	spot.Color = Color3.fromRGB(255, 246, 224)
+	spot.Angle = 58
+	spot.Range = 132
+	spot.Brightness = 6.4
+	spot.Color = Color3.fromRGB(255, 250, 232)
 	spot.Shadows = true
 	spot.Enabled = false
 	spot.Parent = beamAtt
+
+	local spill = Instance.new("PointLight")
+	spill.Name = "FlashlightSpill"
+	spill.Range = 18
+	spill.Brightness = 1.0
+	spill.Color = Color3.fromRGB(255, 246, 224)
+	spill.Shadows = false
+	spill.Enabled = false
+	spill.Parent = beamAtt
 
 	tool:SetAttribute("FlashlightOn", false)
 	tool:SetAttribute("Battery", FLASHLIGHT_MAX_BATTERY)
@@ -1074,10 +1647,12 @@ local function setupFlashlightTool(tool, handle)
 
 	local function applyVisualState(isOn)
 		spot.Enabled = isOn
+		spill.Enabled = isOn
 		if isOn then
-			spot.Brightness = 4.2
+			spot.Brightness = 6.4
+			spill.Brightness = 1.0
 			lens.Material = Enum.Material.Neon
-			lens.Color = Color3.fromRGB(255, 245, 200)
+			lens.Color = Color3.fromRGB(255, 248, 212)
 		else
 			lens.Material = Enum.Material.Glass
 			lens.Color = Color3.fromRGB(186, 206, 224)
@@ -1141,14 +1716,17 @@ local function setupFlashlightTool(tool, handle)
 						end
 					elseif bat <= 30 then
 						-- Horror low-battery flicker during final 30 seconds
-						spot.Brightness = (math.random() < 0.35) and 2.1 or 4.0
+						local lowFlick = (math.random() < 0.35)
+						spot.Brightness = lowFlick and 3.4 or 6.0
+						spill.Brightness = lowFlick and 0.45 or 0.90
 						if not warnedLow and plr then
 							warnedLow = true
 							notice(plr, "Flashlight battery low (10% left)!")
 						end
 					else
 						warnedLow = false
-						spot.Brightness = 4.2
+						spot.Brightness = 6.4
+						spill.Brightness = 1.0
 					end
 				end
 			end
@@ -1315,16 +1893,32 @@ local function getMeleeGripCategory(weaponId)
 	return "melee", 0.20
 end
 
+-- Verified exact orientation overrides for imported CustomModels.Weapons (prevents upside-down axes/swords or tilted pickaxes!)
+local CUSTOM_WEAPON_OVERRIDES = {
+	-- StoneAxe: local -X is axe head, +X is handle -> map head to +Y (UP), handle to -Y (DOWN), cutting edge to -Z (FORWARD)
+	[99752614832635] = { rot = CFrame.Angles(0, math.rad(-90), 0) * CFrame.Angles(0, 0, math.rad(-90)), gripFrac = 0.22 },
+	-- Katana: curved blade -> map sharp convex edge to -Z (FORWARD), pommel to -Y, tip to +Y!
+	[129287147968372] = { rot = CFrame.Angles(0, math.rad(-90), 0), gripFrac = 0.14 },
+	-- IronSword: pommel->tip points along -X -> maps tip to +Y (UP), hilt to -Y (DOWN)
+	[12086027881] = { rot = CFrame.Angles(0, 0, math.rad(-90)), gripFrac = 0.14 },
+	-- StonePickaxe: already world-upright, but first Union part is tilted 15 deg -> use world-upright reference frame!
+	[10580379395] = { useWorldRef = true, gripFrac = 0.20 },
+	-- IronPickaxe: classic Roblox Tool w/ SpecialMesh + calibrated Tool.Grip -> preserve original Tool.Grip!
+	[394619621] = { preserveToolGrip = true },
+}
+
 local function attachCustomWeaponVisual(tool, handle, modelIds, weaponId, info)
 	if not modelIds or #modelIds == 0 then
 		return false
 	end
 	local startIdx = math.random(1, #modelIds)
 	local template = nil
+	local selectedAssetId = nil
 	for offset = 0, #modelIds - 1 do
 		local id = modelIds[((startIdx - 1 + offset) % #modelIds) + 1]
 		template = fetchWeaponVisualTemplate(id)
 		if template then
+			selectedAssetId = id
 			break
 		end
 	end
@@ -1373,8 +1967,9 @@ local function attachCustomWeaponVisual(tool, handle, modelIds, weaponId, info)
 		end
 	end
 
+	local override = selectedAssetId and CUSTOM_WEAPON_OVERRIDES[selectedAssetId] or nil
 	local rootPart = visual:FindFirstChild("Handle", true) or visibleParts[1]
-	local refCF = origCFs[rootPart]
+	local refCF = (override and override.useWorldRef) and CFrame.new(origCFs[rootPart].Position) or origCFs[rootPart]
 
 	local relCFs = {}
 	for _, vp in ipairs(visualParts) do
@@ -1383,10 +1978,13 @@ local function attachCustomWeaponVisual(tool, handle, modelIds, weaponId, info)
 
 	local finalRelCFs = {}
 	local isMelee = (info and info.kind == "melee")
-	if isMelee then
+	if isMelee and not (override and override.preserveToolGrip) then
 		local cat, gripFrac = getMeleeGripCategory(weaponId)
+		if override and override.gripFrac then
+			gripFrac = override.gripFrac
+		end
 		-- 1. Align longest principal axis to vertical +Y (blade/head UP, hilt/handle DOWN)
-		local alignRot = CFrame.new()
+		local alignRot = (override and override.rot) or CFrame.new()
 		local function applyRot(rot)
 			local mapped = {}
 			for _, vp in ipairs(visualParts) do
@@ -1399,91 +1997,93 @@ local function attachCustomWeaponVisual(tool, handle, modelIds, weaponId, info)
 		local minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
 		local extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
 
-		if extX > extY * 1.15 and extX >= extZ then
-			alignRot = CFrame.Angles(0, 0, math.rad(90))
-			aligned = applyRot(alignRot)
-			minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
-			extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
-		elseif extZ > extY * 1.15 and extZ >= extX then
-			alignRot = CFrame.Angles(math.rad(90), 0, 0)
-			aligned = applyRot(alignRot)
-			minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
-			extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
-		end
-
-		-- 2. Verify hilt is at -Y (bottom) and blade/axe head is at +Y (top) using multi-part names/geometry
-		if #visibleParts >= 2 then
-			local bladeSum, bladeN = 0, 0
-			local hiltSum, hiltN = 0, 0
-			local totalH = math.max(0.1, maxY - minY)
-			for _, vp in ipairs(visibleParts) do
-				local low = string.lower(vp.Name)
-				local py = aligned[vp].Position.Y
-				local cf = aligned[vp]
-				local hy = math.abs(cf.RightVector.Y) * vp.Size.X + math.abs(cf.UpVector.Y) * vp.Size.Y + math.abs(cf.LookVector.Y) * vp.Size.Z
-				if string.find(low, "blade") or string.find(low, "tip") or string.find(low, "edge") or string.find(low, "axe") or string.find(low, "pick") or string.find(low, "head") or string.find(low, "spike") or string.find(low, "spear") then
-					bladeSum += py
-					bladeN += 1
-				elseif hy < totalH * 0.55 and (string.find(low, "grip") or string.find(low, "hilt") or string.find(low, "pommel") or string.find(low, "tsuka") or string.find(low, "handle")) then
-					hiltSum += py
-					hiltN += 1
-				end
+		if not (override and override.rot) then
+			if extX > extY * 1.15 and extX >= extZ then
+				alignRot = CFrame.Angles(0, 0, math.rad(90))
+				aligned = applyRot(alignRot)
+				minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
+				extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
+			elseif extZ > extY * 1.15 and extZ >= extX then
+				alignRot = CFrame.Angles(math.rad(90), 0, 0)
+				aligned = applyRot(alignRot)
+				minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
+				extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
 			end
-			local needFlip = false
-			if bladeN > 0 and hiltN > 0 and (bladeSum / bladeN) < (hiltSum / hiltN) then
-				needFlip = true
-			elseif (cat == "axe" or cat == "pickaxe") and bladeN == 0 then
-				-- Axe/pickaxe heavy head is much wider horizontally than the narrow shaft bottom
-				local midY = (minY + maxY) * 0.5
-				local topW, botW = 0, 0
+
+			-- 2. Verify hilt is at -Y (bottom) and blade/axe head is at +Y (top) using multi-part names/geometry
+			if #visibleParts >= 2 then
+				local bladeSum, bladeN = 0, 0
+				local hiltSum, hiltN = 0, 0
+				local totalH = math.max(0.1, maxY - minY)
 				for _, vp in ipairs(visibleParts) do
+					local low = string.lower(vp.Name)
+					local py = aligned[vp].Position.Y
 					local cf = aligned[vp]
-					local wx = math.abs(cf.RightVector.X) * vp.Size.X + math.abs(cf.UpVector.X) * vp.Size.Y + math.abs(cf.LookVector.X) * vp.Size.Z
-					local wz = math.abs(cf.RightVector.Z) * vp.Size.X + math.abs(cf.UpVector.Z) * vp.Size.Y + math.abs(cf.LookVector.Z) * vp.Size.Z
-					local hw = math.max(wx, wz)
-					if cf.Position.Y >= midY then
-						if hw > topW then topW = hw end
-					else
-						if hw > botW then botW = hw end
+					local hy = math.abs(cf.RightVector.Y) * vp.Size.X + math.abs(cf.UpVector.Y) * vp.Size.Y + math.abs(cf.LookVector.Y) * vp.Size.Z
+					if string.find(low, "blade") or string.find(low, "tip") or string.find(low, "edge") or string.find(low, "axe") or string.find(low, "pick") or string.find(low, "head") or string.find(low, "spike") or string.find(low, "spear") then
+						bladeSum += py
+						bladeN += 1
+					elseif hy < totalH * 0.55 and (string.find(low, "grip") or string.find(low, "hilt") or string.find(low, "pommel") or string.find(low, "tsuka") or string.find(low, "handle")) then
+						hiltSum += py
+						hiltN += 1
 					end
 				end
-				if botW > topW * 1.35 then
+				local needFlip = false
+				if bladeN > 0 and hiltN > 0 and (bladeSum / bladeN) < (hiltSum / hiltN) then
 					needFlip = true
+				elseif (cat == "axe" or cat == "pickaxe") and bladeN == 0 then
+					-- Axe/pickaxe heavy head is much wider horizontally than the narrow shaft bottom
+					local midY = (minY + maxY) * 0.5
+					local topW, botW = 0, 0
+					for _, vp in ipairs(visibleParts) do
+						local cf = aligned[vp]
+						local wx = math.abs(cf.RightVector.X) * vp.Size.X + math.abs(cf.UpVector.X) * vp.Size.Y + math.abs(cf.LookVector.X) * vp.Size.Z
+						local wz = math.abs(cf.RightVector.Z) * vp.Size.X + math.abs(cf.UpVector.Z) * vp.Size.Y + math.abs(cf.LookVector.Z) * vp.Size.Z
+						local hw = math.max(wx, wz)
+						if cf.Position.Y >= midY then
+							if hw > topW then topW = hw end
+						else
+							if hw > botW then botW = hw end
+						end
+					end
+					if botW > topW * 1.35 then
+						needFlip = true
+					end
+				end
+				if needFlip then
+					alignRot = CFrame.Angles(0, 0, math.pi) * alignRot
+					aligned = applyRot(alignRot)
+					minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
+					extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
 				end
 			end
-			if needFlip then
-				alignRot = CFrame.Angles(0, 0, math.pi) * alignRot
-				aligned = applyRot(alignRot)
-				minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
-				extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
-			end
-		end
 
-		-- 3. Ensure blade / axe head faces forward (-Z) rather than sideways (+X/-X) or backward (+Z)
-		if (cat == "axe" or cat == "pickaxe" or cat == "sword" or cat == "knife") and extX > extZ * 1.25 then
-			alignRot = CFrame.Angles(0, math.rad(90), 0) * alignRot
-			aligned = applyRot(alignRot)
-			minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
-			extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
-		end
-		if cat == "axe" and #visibleParts >= 2 then
-			local midY = (minY + maxY) * 0.5
-			local topZ, topN, botZ, botN = 0, 0, 0, 0
-			for _, vp in ipairs(visibleParts) do
-				local p = aligned[vp].Position
-				if p.Y >= midY then
-					topZ += p.Z
-					topN += 1
-				else
-					botZ += p.Z
-					botN += 1
-				end
-			end
-			if topN > 0 and botN > 0 and (topZ / topN) > (botZ / botN) + 0.12 then
-				alignRot = CFrame.Angles(0, math.pi, 0) * alignRot
+			-- 3. Ensure blade / axe head faces forward (-Z) rather than sideways (+X/-X) or backward (+Z)
+			if (cat == "axe" or cat == "pickaxe" or cat == "sword" or cat == "knife") and extX > extZ * 1.25 then
+				alignRot = CFrame.Angles(0, math.rad(90), 0) * alignRot
 				aligned = applyRot(alignRot)
 				minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
 				extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
+			end
+			if cat == "axe" and #visibleParts >= 2 then
+				local midY = (minY + maxY) * 0.5
+				local topZ, topN, botZ, botN = 0, 0, 0, 0
+				for _, vp in ipairs(visibleParts) do
+					local p = aligned[vp].Position
+					if p.Y >= midY then
+						topZ += p.Z
+						topN += 1
+					else
+						botZ += p.Z
+						botN += 1
+					end
+				end
+				if topN > 0 and botN > 0 and (topZ / topN) > (botZ / botN) + 0.12 then
+					alignRot = CFrame.Angles(0, math.pi, 0) * alignRot
+					aligned = applyRot(alignRot)
+					minX, maxX, minY, maxY, minZ, maxZ = computePartsLocalAABB(visibleParts, aligned)
+					extX, extY, extZ = maxX - minX, maxY - minY, maxZ - minZ
+				end
 			end
 		end
 
@@ -1536,7 +2136,7 @@ local function attachCustomWeaponVisual(tool, handle, modelIds, weaponId, info)
 		end
 		tool.Grip = CFrame.new(0, 0, 0)
 	else
-		-- Guns / Medicine: preserve author's Tool.Grip when present
+		-- Guns / Medicine / Preserved-Grip Tools: preserve author's Tool.Grip when present
 		if visual:IsA("Tool") then
 			tool.Grip = visual.Grip
 		end
@@ -1678,16 +2278,19 @@ local function buildProceduralWeaponVisual(tool, handle, id, info)
 		tool.Grip = CFrame.new(0, -0.95, 0)
 		local headCol = (id == "WoodAxe") and Color3.fromRGB(142, 98, 52)
 			or (id == "StoneAxe") and Color3.fromRGB(124, 126, 134)
-			or Color3.fromRGB(168, 176, 188)
+			or Color3.fromRGB(124, 132, 146)
 		local headMat = (id == "WoodAxe") and Enum.Material.Wood
 			or (id == "StoneAxe") and Enum.Material.Slate
 			or Enum.Material.Metal
-		wPart("Shaft", Vector3.new(0.22, 3.15, 0.24), CFrame.new(0, 0, 0), woodMid, Enum.Material.Wood)
-		wPart("GripWrap", Vector3.new(0.26, 0.85, 0.28), CFrame.new(0, -0.95, 0), leather, Enum.Material.Fabric)
-		wPart("Collar", Vector3.new(0.32, 0.42, 0.34), CFrame.new(0, 1.18, 0), ironDark, Enum.Material.Metal)
-		wPart("AxeNeck", Vector3.new(0.24, 0.68, 0.48), CFrame.new(0, 1.18, -0.30), headCol, headMat)
-		wPart("AxeBit", Vector3.new(0.14, 1.06, 0.56), CFrame.new(0, 1.18, -0.66) * CFrame.Angles(math.rad(90), 0, 0), headCol, headMat, "WedgePart")
-		wPart("AxePoll", Vector3.new(0.26, 0.52, 0.28), CFrame.new(0, 1.18, 0.22), headCol, headMat)
+		wPart("Shaft", Vector3.new(0.22, 3.25, 0.24), CFrame.new(0, 0, 0), (id == "IronAxe") and woodDark or woodMid, Enum.Material.Wood)
+		wPart("GripWrap", Vector3.new(0.26, 0.88, 0.28), CFrame.new(0, -0.95, 0), leather, Enum.Material.Fabric)
+		wPart("Collar", Vector3.new(0.32, 0.44, 0.36), CFrame.new(0, 1.20, 0), ironDark, Enum.Material.Metal)
+		wPart("AxeNeck", Vector3.new(0.24, 0.72, 0.52), CFrame.new(0, 1.20, -0.32), headCol, headMat)
+		wPart("AxeBit", Vector3.new(0.14, 1.18, 0.62), CFrame.new(0, 1.18, -0.70) * CFrame.Angles(math.rad(90), 0, 0), headCol, headMat, "WedgePart")
+		if id == "IronAxe" then
+			wPart("SteelEdge", Vector3.new(0.08, 1.16, 0.14), CFrame.new(0, 1.18, -1.02), steelBright, Enum.Material.Metal)
+		end
+		wPart("AxePoll", Vector3.new(0.26, 0.56, 0.30), CFrame.new(0, 1.20, 0.24), headCol, headMat)
 
 	-- 6. PICKAXES (WoodPickaxe, Pickaxe, IronPickaxe)
 	elseif id == "WoodPickaxe" or id == "Pickaxe" or id == "IronPickaxe" then
@@ -1848,9 +2451,16 @@ local function createTool(id, ammoOverride)
 	end
 
 	if info.kind == "melee" then
-		tool:SetAttribute("Durability", info.durability)
-		tool:SetAttribute("MaxDurability", info.durability)
+		if info.infiniteDurability then
+			tool:SetAttribute("InfiniteDurability", true)
+		else
+			tool:SetAttribute("Durability", info.durability)
+			tool:SetAttribute("MaxDurability", info.durability)
+		end
 		setupMelee(tool, info, id)
+		if id == "Katana" then
+			setupKatanaWaistSheath(tool, info)
+		end
 	elseif info.kind == "torch" then
 		setupTorchTool(tool, handle, info)
 	elseif info.kind == "flashlight" then
@@ -1863,9 +2473,20 @@ local function createTool(id, ammoOverride)
 		tool:SetAttribute("StructureHP", info.hp or 120)
 		setupBuilder(tool, info)
 	else
-		tool:SetAttribute("Ammo", ammoOverride or info.startAmmo)
-		tool:SetAttribute("Durability", 100)
-		tool:SetAttribute("MaxDurability", 100)
+		local magSize = info.magSize or info.startAmmo or 6
+		local loadedAmmo = math.clamp(ammoOverride or info.startAmmo or magSize, 0, magSize)
+		local gunMaxDur = info.durability or 500
+		tool:SetAttribute("Ammo", loadedAmmo)
+		tool:SetAttribute("MagSize", magSize)
+		tool:SetAttribute("ReloadTime", info.reloadTime or 1.6)
+		tool:SetAttribute("ReloadingUntil", 0)
+		tool:SetAttribute("Durability", gunMaxDur)
+		tool:SetAttribute("MaxDurability", gunMaxDur)
+		tool.Unequipped:Connect(function()
+			if (tool:GetAttribute("ReloadingUntil") or 0) > 0 then
+				tool:SetAttribute("ReloadingUntil", 0)
+			end
+		end)
 	end
 	return tool
 end
@@ -1897,7 +2518,7 @@ craftEvent.OnServerEvent:Connect(function(player, id)
 	if info.tier ~= "hand" and not isNearCraftingTable(player) then
 		return notice(player, "Stand near a Crafting Table to craft " .. info.display .. "!")
 	end
-	local stats = player:FindFirstChild("leaderstats")
+	local stats = player:FindFirstChild("ResourceBag")
 	if not stats then
 		return
 	end
@@ -1914,7 +2535,189 @@ craftEvent.OnServerEvent:Connect(function(player, id)
 		stats[material].Value -= amount
 	end
 	giveWeapon(player, id)
+	playWorldSFX(player.Character and player.Character:FindFirstChild("HumanoidRootPart"), SFX.BuildHammer, 0.55, 1.18, 45)
 	notice(player, "Crafted " .. info.display .. "!")
+end)
+
+-- =========================================================================
+-- STOCKPILEABLE RESERVE AMMO SYSTEM (collect without owning a gun! +15/box)
+-- =========================================================================
+local function createAmmoStackTool(count)
+	local tool = Instance.new("Tool")
+	tool.Name = ("Ammo (x%d)"):format(count)
+	tool.CanBeDropped = false
+	tool.RequiresHandle = true
+	tool:SetAttribute("Kind", "ammo")
+	tool:SetAttribute("AmmoStack", true)
+	tool:SetAttribute("Quantity", count)
+	tool.ToolTip = ("Gun Ammo x%d (Auto-feeds any Pistol or Shotgun)"):format(count)
+
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3.new(0.7, 0.55, 0.7)
+	handle.Transparency = 1
+	handle.CanCollide = false
+	handle.Massless = true
+	handle.Parent = tool
+
+	local function aPart(name, size, relCF, col, mat, shape)
+		local p = Instance.new("Part")
+		p.Name = name
+		if shape then p.Shape = shape end
+		p.Size = size
+		p.Color = col
+		p.Material = mat
+		p.CanCollide = false
+		p.CanTouch = false
+		p.CanQuery = false
+		p.Massless = true
+		p.CFrame = handle.CFrame * relCF
+		p.Parent = tool
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = handle
+		w.Part1 = p
+		w.Parent = p
+		return p
+	end
+
+	-- Military olive ammo tin + gleaming brass bullet tips sticking out the top
+	aPart("AmmoTin", Vector3.new(0.95, 0.58, 0.62), CFrame.new(0, -0.05, 0), Color3.fromRGB(64, 78, 52), Enum.Material.Metal)
+	aPart("TinLatch", Vector3.new(0.18, 0.22, 0.66), CFrame.new(0, 0.08, 0), Color3.fromRGB(42, 46, 50), Enum.Material.Metal)
+	aPart("GoldStripe", Vector3.new(0.97, 0.11, 0.64), CFrame.new(0, -0.02, 0), Color3.fromRGB(214, 174, 62), Enum.Material.Metal)
+	for bi = -1, 1 do
+		aPart("BrassCase_" .. bi, Vector3.new(0.32, 0.14, 0.14), CFrame.new(bi * 0.24, 0.34, 0) * CFrame.Angles(0, 0, math.rad(90)), Color3.fromRGB(206, 168, 66), Enum.Material.Metal, Enum.PartType.Cylinder)
+		aPart("CopperTip_" .. bi, Vector3.new(0.14, 0.13, 0.13), CFrame.new(bi * 0.24, 0.52, 0), Color3.fromRGB(196, 114, 64), Enum.Material.Metal, Enum.PartType.Ball)
+	end
+	return tool
+end
+
+local function findAllAmmoStackTools(player)
+	local list = {}
+	for _, t in ipairs(getTools(player)) do
+		if t:GetAttribute("Kind") == "ammo" then
+			table.insert(list, t)
+		end
+	end
+	table.sort(list, function(a, b)
+		return (a:GetAttribute("StackIndex") or 999) < (b:GetAttribute("StackIndex") or 999)
+	end)
+	return list
+end
+
+-- Split ReserveAmmo cleanly into stacks of MAX 100 rounds per slot (e.g. 101 -> x100 + x1 in 2 slots!)
+local function syncReserveAmmoTool(player)
+	if not player or not player.Parent then
+		return
+	end
+	local total = math.max(0, math.floor(player:GetAttribute("ReserveAmmo") or 0))
+	local existing = findAllAmmoStackTools(player)
+	local needed = (total > 0) and math.ceil(total / MAX_AMMO_STACK) or 0
+	local bag = player:FindFirstChildOfClass("Backpack")
+
+	for i = 1, needed do
+		local stackAmt = math.min(MAX_AMMO_STACK, total - (i - 1) * MAX_AMMO_STACK)
+		local tool = existing[i]
+		if tool then
+			tool.Name = ("Ammo (x%d)"):format(stackAmt)
+			tool:SetAttribute("Quantity", stackAmt)
+			tool:SetAttribute("StackIndex", i)
+			tool.ToolTip = ("Gun Ammo x%d (Max %d/slot)"):format(stackAmt, MAX_AMMO_STACK)
+		elseif bag then
+			local nt = createAmmoStackTool(stackAmt)
+			nt:SetAttribute("StackIndex", i)
+			nt.ToolTip = ("Gun Ammo x%d (Max %d/slot)"):format(stackAmt, MAX_AMMO_STACK)
+			nt.Parent = bag
+		end
+	end
+	for i = needed + 1, #existing do
+		if existing[i] and existing[i].Parent then
+			existing[i]:Destroy()
+		end
+	end
+end
+
+local function setReserveAmmo(player, newVal)
+	local clamped = math.max(0, math.floor(newVal or 0))
+	player:SetAttribute("ReserveAmmo", clamped)
+	syncReserveAmmoTool(player)
+end
+
+local function isZombieHeadHit(hitPart, zombie, hitPos)
+	if not hitPart or not zombie then
+		return false
+	end
+	if hitPart.Name == "Head" then
+		return true
+	end
+	if hitPart.Parent and hitPart.Parent.Name == "Head" then
+		return true
+	end
+	local head = zombie:FindFirstChild("Head")
+	if head and head:IsA("BasePart") and hitPos then
+		local headRadius = math.max(1.25, head.Size.Y * 0.72)
+		if (hitPos - head.Position).Magnitude <= headRadius then
+			return true
+		end
+	end
+	return false
+end
+
+-- Real Gun Reload Handler (PC: R key | Mobile: RELOAD button)
+reloadGunEvent.OnServerEvent:Connect(function(player)
+	local character = player.Character
+	local hum = character and character:FindFirstChildOfClass("Humanoid")
+	local tool = character and character:FindFirstChildOfClass("Tool")
+	if not hum or hum.Health <= 0 or not tool or tool:GetAttribute("Kind") ~= "gun" or character:GetAttribute("Downed") then
+		return
+	end
+	local weaponId = tool:GetAttribute("WeaponId")
+	local info = WEAPONS[weaponId]
+	if not info then
+		return
+	end
+	local serverNow = workspace:GetServerTimeNow()
+	if serverNow < (tool:GetAttribute("ReloadingUntil") or 0) then
+		return
+	end
+	local magSize = tool:GetAttribute("MagSize") or info.magSize or 6
+	local loaded = tool:GetAttribute("Ammo") or 0
+	if loaded >= magSize then
+		return notice(player, "Magazine is already full!")
+	end
+	local reserve = player:GetAttribute("ReserveAmmo") or 0
+	if reserve <= 0 then
+		return notice(player, "No reserve ammo to reload!")
+	end
+
+	local reloadDur = info.reloadTime or 1.6
+	local reloadEnd = serverNow + reloadDur
+	tool:SetAttribute("ReloadDuration", reloadDur)
+	tool:SetAttribute("ReloadingUntil", reloadEnd)
+	playWorldSFX(character:FindFirstChild("HumanoidRootPart") or character:FindFirstChild("Head"), (weaponId == "Shotgun") and SFX.ShotgunReload or SFX.PistolReload, 0.72, 1.0, 50)
+
+	task.delay(reloadDur, function()
+		if not tool or not tool.Parent or tool.Parent ~= character then
+			if tool and tool.Parent then
+				tool:SetAttribute("ReloadingUntil", 0)
+			end
+			return
+		end
+		if not hum.Parent or hum.Health <= 0 or character:GetAttribute("Downed") then
+			tool:SetAttribute("ReloadingUntil", 0)
+			return
+		end
+		if math.abs((tool:GetAttribute("ReloadingUntil") or 0) - reloadEnd) > 0.05 then
+			return
+		end
+		local curLoaded = tool:GetAttribute("Ammo") or 0
+		local curReserve = player:GetAttribute("ReserveAmmo") or 0
+		local need = math.min(math.max(0, magSize - curLoaded), curReserve)
+		if need > 0 then
+			tool:SetAttribute("Ammo", curLoaded + need)
+			setReserveAmmo(player, curReserve - need)
+		end
+		tool:SetAttribute("ReloadingUntil", 0)
+	end)
 end)
 
 local lastShot = {}
@@ -1933,16 +2736,25 @@ shootEvent.OnServerEvent:Connect(function(player, target)
 	if not info then
 		return
 	end
+	if workspace:GetServerTimeNow() < (tool:GetAttribute("ReloadingUntil") or 0) then
+		return
+	end
 	local now = os.clock()
 	if now - (lastShot[tool] or 0) < info.cooldown then
 		return
 	end
 	local ammo = tool:GetAttribute("Ammo") or 0
+	local reserve = player:GetAttribute("ReserveAmmo") or 0
 	if ammo <= 0 then
+		playWorldSFX(head, SFX.GunEmpty, 0.65, 1.0, 35)
+		if reserve > 0 then
+			return notice(player, "Press R to Reload!")
+		end
 		return notice(player, "Out of ammo!")
 	end
 	lastShot[tool] = now
 	tool:SetAttribute("Ammo", ammo - 1)
+	playWorldSFX(head, (weaponId == "Shotgun") and SFX.ShotgunShot or SFX.PistolShot, (weaponId == "Shotgun") and 1.05 or 0.90, math.random(95, 105) / 100, (weaponId == "Shotgun") and 220 or 185)
 
 	local direction = target - head.Position
 	if direction.Magnitude < 0.1 then
@@ -1959,12 +2771,24 @@ shootEvent.OnServerEvent:Connect(function(player, target)
 		local humanoid = zombie and zombie:FindFirstChildOfClass("Humanoid")
 		if humanoid then
 			local dmgMult = player:GetAttribute("GunDamageMult") or 1.0
-			damageZombie(player, humanoid, math.floor(info.damage * dmgMult + 0.5), true)
+			local isHead = isZombieHeadHit(result.Instance, zombie, result.Position)
+			local headMult = isHead and (info.headshotMult or 1.75) or 1.0
+			local finalDmg = math.floor(info.damage * dmgMult * headMult + 0.5)
+			damageZombie(player, humanoid, finalDmg, true, result.Position, isHead)
 		end
 	end
 
 	gunshotNoise:Fire(head.Position, player, info.noiseRange or 100)
 	gunshotEffectEvent:FireAllClients(head.Position, hitPos, weaponId)
+
+	-- Gun durability (500 HP -> -1 per shot!)
+	local curDur = (tool:GetAttribute("Durability") or (info.durability or 500)) - 1
+	tool:SetAttribute("Durability", curDur)
+	if curDur <= 0 then
+		playWorldSFX(head, SFX.ToolBreak, 0.85, 1.0, 55)
+		notice(player, info.display .. " broke!")
+		tool:Destroy()
+	end
 end)
 
 -- =========================================================================
@@ -2084,7 +2908,7 @@ dropItemEvent.OnServerEvent:Connect(function(player)
 	if kind == "material" or kind == "food" then
 		-- Drop EXACTLY 1 unit at a time (never the whole stack!)
 		local statName = (kind == "food") and (tool:GetAttribute("FoodId") or "Berries") or tool:GetAttribute("MaterialId")
-		local stats = player:FindFirstChild("leaderstats")
+		local stats = player:FindFirstChild("ResourceBag")
 		local stat = statName and stats and stats:FindFirstChild(statName)
 		if not stat or stat.Value <= 0 then
 			return
@@ -2110,7 +2934,7 @@ dropItemEvent.OnServerEvent:Connect(function(player)
 			if picked or not dropModel.Parent then
 				return
 			end
-			local pStats = picker:FindFirstChild("leaderstats")
+			local pStats = picker:FindFirstChild("ResourceBag")
 			local pStat = pStats and pStats:FindFirstChild(statName)
 			if pStat then
 				picked = true
@@ -2120,6 +2944,38 @@ dropItemEvent.OnServerEvent:Connect(function(player)
 			end
 		end)
 		notice(player, "Dropped 1 " .. statName)
+		return
+	elseif kind == "ammo" then
+		local reserve = math.max(0, math.floor(player:GetAttribute("ReserveAmmo") or 0))
+		if reserve <= 0 then
+			return
+		end
+		local dropAmt = math.min(5, reserve)
+		local dropModel, promptPart = cloneToolVisualAsGroundModel(tool, dropPos, yaw, "Dropped_Ammo")
+		setReserveAmmo(player, reserve - dropAmt)
+		if not dropModel or not promptPart then
+			return
+		end
+		dropModel.Parent = droppedFolder
+		Debris:AddItem(dropModel, 300)
+
+		local prompt = Instance.new("ProximityPrompt")
+		prompt.ActionText = ("Pick Up Ammo (+%d)"):format(dropAmt)
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 9
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = promptPart
+		local picked = false
+		prompt.Triggered:Connect(function(picker)
+			if picked or not dropModel.Parent then
+				return
+			end
+			picked = true
+			setReserveAmmo(picker, (picker:GetAttribute("ReserveAmmo") or 0) + dropAmt)
+			notice(picker, ("+%d Ammo (Total Reserve: %d)"):format(dropAmt, picker:GetAttribute("ReserveAmmo") or 0))
+			dropModel:Destroy()
+		end)
+		notice(player, ("Dropped %d Ammo"):format(dropAmt))
 		return
 	end
 
@@ -2271,17 +3127,12 @@ hookTagPickups("MedkitSpawn", "Pick Up Medkit", true, nil, function(player)
 	return ok
 end)
 
-hookTagPickups("AmmoSpawn", "Pick Up Ammo", false, nil, function(player)
-	for _, tool in ipairs(getTools(player)) do
-		if tool:GetAttribute("Kind") == "gun" then
-			local amount = math.random(AMMO_PER_PICKUP[1], AMMO_PER_PICKUP[2])
-			tool:SetAttribute("Ammo", (tool:GetAttribute("Ammo") or 0) + amount)
-			notice(player, ("+%d Ammo (%s)"):format(amount, tool.Name))
-			return true
-		end
-	end
-	notice(player, "You need a gun first to pick up ammo!")
-	return false
+hookTagPickups("AmmoSpawn", "Pick Up Ammo (+15)", true, nil, function(player)
+	local amount = AMMO_PER_PICKUP
+	local newTotal = (player:GetAttribute("ReserveAmmo") or 0) + amount
+	setReserveAmmo(player, newTotal)
+	notice(player, ("+%d Ammo (Reserve: %d)"):format(amount, newTotal))
+	return true
 end)
 
 -- =========================================================================
@@ -2331,8 +3182,12 @@ local function grantClassKit(player)
 			giveWeapon(player, getHunterWeaponId(player))
 		end
 	elseif cls == "Soldier" then
-		local ammo = (lv == 1 and 6) or (lv == 2 and 18) or 24
-		giveWeapon(player, "Pistol", ammo)
+		local totalStart = (lv == 1 and 6) or (lv == 2 and 18) or 24
+		local magCap = WEAPONS.Pistol.magSize or 6
+		giveWeapon(player, "Pistol", math.min(totalStart, magCap))
+		if totalStart > magCap then
+			setReserveAmmo(player, (player:GetAttribute("ReserveAmmo") or 0) + (totalStart - magCap))
+		end
 	elseif cls == "Samurai" then
 		giveWeapon(player, "Katana")
 	elseif cls == "Assassin" then
@@ -2367,17 +3222,362 @@ classLevelUpEvent.Event:Connect(function(player, cls, newLv)
 		giveWeapon(player, "Torch")
 	elseif cls == "Soldier" then
 		local bonusAmmo = (newLv == 2) and 12 or 6
+		setReserveAmmo(player, (player:GetAttribute("ReserveAmmo") or 0) + bonusAmmo)
 		for _, tool in ipairs(getTools(player)) do
 			if tool:GetAttribute("Kind") == "gun" then
-				tool:SetAttribute("Ammo", (tool:GetAttribute("Ammo") or 0) + bonusAmmo)
 				return
 			end
 		end
-		giveWeapon(player, "Pistol", newLv == 2 and 18 or 24)
+		giveWeapon(player, "Pistol", WEAPONS.Pistol.magSize or 6)
+	end
+end)
+
+-- =========================================================================
+-- OWNER-ONLY ADMIN TESTING COMMANDS (strictly locked to Owner Hina_Mahiru!)
+-- =========================================================================
+local ADMIN_USERNAMES = {
+	["Hina_Mahiru"] = true,
+}
+local ADMIN_USER_IDS = {}
+task.spawn(function()
+	for uname in pairs(ADMIN_USERNAMES) do
+		local ok, uid = pcall(function()
+			return Players:GetUserIdFromNameAsync(uname)
+		end)
+		if ok and uid then
+			ADMIN_USER_IDS[uid] = true
+		end
+	end
+end)
+
+local function isOwnerAdmin(player)
+	if not player then
+		return false
+	end
+	if ADMIN_USERNAMES[player.Name] or ADMIN_USER_IDS[player.UserId] then
+		return true
+	end
+	if game.CreatorId > 0 and player.UserId == game.CreatorId then
+		return true
+	end
+	if RunService:IsStudio() and player.UserId < 0 then
+		return true
+	end
+	return false
+end
+
+local adminCycleControl = getOrCreateBindable("AdminCycleControl")
+local adminSpawnZombieEvent = getOrCreateBindable("AdminSpawnZombie")
+local adminGodPlayers = {}
+
+local WEAPON_ALIAS_MAP = {}
+for wid, info in pairs(WEAPONS) do
+	WEAPON_ALIAS_MAP[string.lower(wid)] = wid
+	WEAPON_ALIAS_MAP[string.lower(string.gsub(info.display, "%s+", ""))] = wid
+end
+
+local function findTeleportSpot(key)
+	local low = string.lower(key or "")
+	if low == "center" or low == "spawn" then
+		return Vector3.new(0, 40, 0)
+	end
+	local landmarks = workspace:FindFirstChild("SpecialLandmarks")
+	local mapNames = {
+		bunker = "LabBunker",
+		lab = "LabBunker",
+		tower = "RadioTower",
+		radio = "RadioTower",
+		helipad = "Helipad",
+		heli = "Helipad",
+		boat = "HiddenRiverBoat",
+		highway = "HighwayExit",
+		exit = "HighwayExit",
+		nest = "ZombieNest",
+	}
+	if mapNames[low] and landmarks then
+		local lm = landmarks:FindFirstChild(mapNames[low])
+		if lm then
+			return lm:GetPivot().Position + Vector3.new(0, 6, 14)
+		end
+	end
+	if low == "cabin" then
+		local f = workspace:FindFirstChild("Cabins")
+		local c = f and f:GetChildren()[1]
+		if c then return c:GetPivot().Position + Vector3.new(0, 5, 14) end
+	elseif low == "village" then
+		local f = workspace:FindFirstChild("Villages")
+		local c = f and f:GetChildren()[1]
+		if c then return c:GetPivot().Position + Vector3.new(0, 5, 16) end
+	elseif low == "hospital" then
+		local f = workspace:FindFirstChild("CustomStructures")
+		if f then
+			for _, ch in ipairs(f:GetChildren()) do
+				if string.find(string.lower(ch.Name), "hospital") then
+					return ch:GetPivot().Position + Vector3.new(0, 6, 18)
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function executeAdminCommand(player, rawMsg)
+	if not isOwnerAdmin(player) or typeof(rawMsg) ~= "string" then
+		return
+	end
+	local trimmed = string.match(rawMsg, "^%s*(.-)%s*$")
+	if not trimmed or trimmed == "" then
+		return
+	end
+	local prefix = string.sub(trimmed, 1, 1)
+	if prefix == "/" or prefix == "!" then
+		trimmed = string.sub(trimmed, 2)
+	end
+	local args = {}
+	for tok in string.gmatch(trimmed, "%S+") do
+		table.insert(args, tok)
+	end
+	local cmd = string.lower(args[1] or "")
+	if cmd == "" then
+		return
+	end
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if cmd == "help" or cmd == "cmds" then
+		notice(player, "Commands: /admin (F4) | /fly /tp /bring /give /ammo /mats /weather /day /dusk /night /setday /spawn /clear /god /heal /speed /endingitems")
+	elseif cmd == "admin" or cmd == "panel" or cmd == "cmd" or cmd == "command" then
+		adminCommandEvent:FireClient(player, "TogglePanel")
+	elseif cmd == "give" then
+		local targetKey = string.lower(args[2] or "")
+		local qty = math.clamp(tonumber(args[3]) or 1, 1, 5)
+		if targetKey == "all" or targetKey == "kit" then
+			for _, id in ipairs({ "Pistol", "Shotgun", "StoneAxe", "IronSword", "Flashlight", "CraftingTable", "WoodHouse", "Medkit" }) do
+				giveWeapon(player, id)
+			end
+			setReserveAmmo(player, (player:GetAttribute("ReserveAmmo") or 0) + 90)
+			notice(player, "[Admin] Granted full test loadout + 90 Ammo!")
+		else
+			local wid = WEAPON_ALIAS_MAP[targetKey]
+			if wid then
+				local given = 0
+				for _ = 1, qty do
+					if giveWeapon(player, wid) then
+						given += 1
+					end
+				end
+				notice(player, ("[Admin] Gave %dx %s"):format(given, WEAPONS[wid].display))
+			else
+				notice(player, "[Admin] Unknown item. Try: Pistol, Shotgun, StoneAxe, IronSword, Katana, Flashlight, CraftingTable, WoodHouse, Medkit, all")
+			end
+		end
+	elseif cmd == "ammo" then
+		local amt = math.clamp(tonumber(args[2]) or 60, 1, 999)
+		setReserveAmmo(player, (player:GetAttribute("ReserveAmmo") or 0) + amt)
+		notice(player, ("[Admin] +%d Reserve Ammo (Total: %d)"):format(amt, player:GetAttribute("ReserveAmmo") or 0))
+	elseif cmd == "mats" or cmd == "materials" then
+		local amt = math.clamp(tonumber(args[2]) or 50, 1, 999)
+		local stats = player:FindFirstChild("ResourceBag")
+		if stats then
+			for _, sn in ipairs({ "Wood", "Stone", "Scrap", "Berries" }) do
+				local v = stats:FindFirstChild(sn)
+				if v then v.Value += amt end
+			end
+			notice(player, ("[Admin] +%d Wood, Stone, Scrap & Berries!"):format(amt))
+		end
+	elseif cmd == "weather" then
+		local wMap = { sunny = "Sunny", clear = "Sunny", rainy = "Rainy", rain = "Rainy", foggy = "Foggy", fog = "Foggy", overcast = "Overcast", cloudy = "Overcast" }
+		local wName = wMap[string.lower(args[2] or "")]
+		if wName then
+			adminCycleControl:Fire("Weather", wName)
+			notice(player, "[Admin] Weather changed to: " .. wName)
+		else
+			notice(player, "[Admin] Usage: /weather Sunny | Rainy | Foggy | Overcast")
+		end
+	elseif cmd == "day" or cmd == "dusk" or cmd == "night" or cmd == "phase" or cmd == "time" then
+		local pArg = (cmd == "day" or cmd == "dusk" or cmd == "night") and cmd or string.lower(args[2] or "")
+		local pMap = { day = "Day", dusk = "Dusk", night = "Night" }
+		local pName = pMap[pArg]
+		if pName then
+			adminCycleControl:Fire("Phase", pName)
+			notice(player, "[Admin] Skipped phase to: " .. pName)
+		else
+			notice(player, "[Admin] Usage: /day | /dusk | /night")
+		end
+	elseif cmd == "setday" or cmd == "setnight" then
+		local n = math.clamp(math.floor(tonumber(args[2]) or 1), 1, 999)
+		adminCycleControl:Fire("SetDay", n)
+		notice(player, ("[Admin] Set Day/Night counter to %d"):format(n))
+	elseif cmd == "spawn" then
+		if not root then return end
+		local vMap = {
+			walker = "Walker",
+			runner = "Runner",
+			brute = "Brute",
+			boss50 = "Night50Boss",
+			night50boss = "Night50Boss",
+			boss100 = "Night100Boss",
+			night100boss = "Night100Boss",
+		}
+		local vName = vMap[string.lower(args[2] or "walker")] or "Walker"
+		local cnt = math.clamp(tonumber(args[3]) or 1, 1, 10)
+		local lookFlat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+		lookFlat = (lookFlat.Magnitude > 0.05) and lookFlat.Unit or Vector3.new(0, 0, -1)
+		local spawnPos = root.Position + lookFlat * 24
+		adminSpawnZombieEvent:Fire(vName, spawnPos, cnt)
+		notice(player, ("[Admin] Spawned %dx %s"):format(cnt, vName))
+	elseif cmd == "killzombies" or cmd == "clear" or cmd == "clearzombies" then
+		local killed = 0
+		for _, z in ipairs(zombieFolder:GetChildren()) do
+			local zh = z:FindFirstChildOfClass("Humanoid")
+			if zh and zh.Health > 0 then
+				zh.Health = 0
+				killed += 1
+			end
+		end
+		notice(player, ("[Admin] Cleared %d zombies!"):format(killed))
+	elseif cmd == "god" then
+		local nextGod = not (adminGodPlayers[player] == true)
+		adminGodPlayers[player] = nextGod
+		player:SetAttribute("AdminGodMode", nextGod)
+		if nextGod and hum then
+			hum.Health = hum.MaxHealth
+			player:SetAttribute("Hunger", player:GetAttribute("MaxHunger") or 100)
+		end
+		notice(player, "[Admin] God Mode: " .. (nextGod and "ON" or "OFF"))
+	elseif cmd == "heal" then
+		if hum then
+			hum.Health = hum.MaxHealth
+		end
+		player:SetAttribute("Hunger", player:GetAttribute("MaxHunger") or 100)
+		notice(player, "[Admin] Restored 100% HP & Hunger!")
+	elseif cmd == "fly" then
+		local nextFly
+		local arg2 = string.lower(args[2] or "")
+		if arg2 == "on" or arg2 == "true" then
+			nextFly = true
+		elseif arg2 == "off" or arg2 == "false" then
+			nextFly = false
+		else
+			nextFly = not (player:GetAttribute("AdminFly") == true)
+		end
+		local flySpd = tonumber(args[2]) or tonumber(args[3])
+		if flySpd then
+			player:SetAttribute("AdminFlySpeed", math.clamp(flySpd, 20, 220))
+		elseif not player:GetAttribute("AdminFlySpeed") then
+			player:SetAttribute("AdminFlySpeed", 72)
+		end
+		player:SetAttribute("AdminFly", nextFly)
+		notice(player, "[Command] Fly Mode: " .. (nextFly and "ON (WASD + Space/Shift)" or "OFF"))
+	elseif cmd == "speed" then
+		local mult = math.clamp(tonumber(args[2]) or 1.0, 0.5, 5.0)
+		player:SetAttribute("SpeedMultiplier", mult)
+		notice(player, ("[Command] Speed Multiplier set to %.2fx"):format(mult))
+	elseif cmd == "tp" or cmd == "teleport" then
+		if not root then return end
+		-- 1) /tp mouse <x> <y> <z> OR /tp <x> <y> <z>
+		local isMouse = (string.lower(args[2] or "") == "mouse" or string.lower(args[2] or "") == "pos")
+		local numStart = isMouse and 3 or 2
+		local tx, ty, tz = tonumber(args[numStart]), tonumber(args[numStart + 1]), tonumber(args[numStart + 2])
+		if tx and ty and tz then
+			tx = math.clamp(tx, -1620, 1620)
+			ty = math.clamp(ty, -20, 650)
+			tz = math.clamp(tz, -1620, 1620)
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.CFrame = CFrame.new(tx, ty + 3.5, tz)
+			if not isMouse then
+				notice(player, ("[Command] Teleported to (%.0f, %.0f, %.0f)"):format(tx, ty, tz))
+			end
+			return
+		end
+		-- 2) /tp <PlayerName>
+		local q = string.lower(args[2] or "")
+		if q ~= "" then
+			for _, other in ipairs(Players:GetPlayers()) do
+				if other ~= player and other.Character and other.Character:FindFirstChild("HumanoidRootPart") then
+					if string.find(string.lower(other.Name), q, 1, true) or string.find(string.lower(other.DisplayName), q, 1, true) then
+						local oPos = other.Character.HumanoidRootPart.Position
+						root.AssemblyLinearVelocity = Vector3.zero
+						root.CFrame = CFrame.new(oPos + Vector3.new(3.5, 2.5, 0))
+						notice(player, "[Command] Teleported to player: " .. other.DisplayName)
+						return
+					end
+				end
+			end
+		end
+		-- 3) /tp <Landmark>
+		local dest = findTeleportSpot(args[2])
+		if dest then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.CFrame = CFrame.new(dest)
+			notice(player, "[Command] Teleported to " .. tostring(args[2]))
+		else
+			notice(player, "[Command] Usage: /tp <Place | Player | X Y Z>")
+		end
+	elseif cmd == "bring" then
+		if not root then return end
+		local q = string.lower(args[2] or "")
+		local brought = 0
+		for _, other in ipairs(Players:GetPlayers()) do
+			if other ~= player and other.Character and other.Character:FindFirstChild("HumanoidRootPart") then
+				if q == "all" or (q ~= "" and (string.find(string.lower(other.Name), q, 1, true) or string.find(string.lower(other.DisplayName), q, 1, true))) then
+					other.Character.HumanoidRootPart.AssemblyLinearVelocity = Vector3.zero
+					other.Character.HumanoidRootPart.CFrame = root.CFrame * CFrame.new(4 + brought * 2.5, 2, -4)
+					brought += 1
+				end
+			end
+		end
+		notice(player, brought > 0 and ("[Command] Brought %d player(s) to you!"):format(brought) or "[Command] Player not found for /bring")
+	elseif cmd == "endingitems" then
+		local es = ReplicatedStorage:FindFirstChild("EndingState")
+		if es then
+			es:SetAttribute("BlueprintSeen", true)
+			es:SetAttribute("RadioParts", 6)
+			es:SetAttribute("Fuel", 10)
+			es:SetAttribute("Paddles", 2)
+			es:SetAttribute("EngineParts", 2)
+			es:SetAttribute("MapPieces", 8)
+			es:SetAttribute("Keycards", 4)
+			notice(player, "[Admin] Granted all Escape Ending items!")
+		end
+	end
+end
+
+adminCommandEvent.OnServerEvent:Connect(function(player, cmdStr)
+	executeAdminCommand(player, cmdStr)
+end)
+
+-- Keep God Mode players invincible (full HP & Hunger)
+task.spawn(function()
+	while true do
+		task.wait(0.25)
+		for p, on in pairs(adminGodPlayers) do
+			if on and p.Parent then
+				local c = p.Character
+				local h = c and c:FindFirstChildOfClass("Humanoid")
+				if h and h.Health > 0 and h.Health < h.MaxHealth then
+					h.Health = h.MaxHealth
+				end
+				p:SetAttribute("Hunger", p:GetAttribute("MaxHunger") or 100)
+			else
+				adminGodPlayers[p] = nil
+			end
+		end
 	end
 end)
 
 local function guardBackpack(player)
+	if isOwnerAdmin(player) then
+		player:SetAttribute("IsOwnerAdmin", true)
+		player.Chatted:Connect(function(msg)
+			local first = string.sub(msg or "", 1, 1)
+			if first == "/" or first == "!" then
+				executeAdminCommand(player, msg)
+			end
+		end)
+	end
 	local function hook()
 		local backpack = player:WaitForChild("Backpack")
 		backpack.ChildAdded:Connect(function(item)
@@ -2389,12 +3589,24 @@ local function guardBackpack(player)
 			end
 		end)
 		task.spawn(grantClassKit, player)
+		task.delay(0.3, function()
+			if player.Parent then
+				syncReserveAmmoTool(player)
+			end
+		end)
+	end
+	if player:GetAttribute("ReserveAmmo") == nil then
+		player:SetAttribute("ReserveAmmo", 0)
 	end
 	player.CharacterAdded:Connect(hook)
 	if player.Character then
 		task.spawn(hook)
 	end
 end
+
+Players.PlayerRemoving:Connect(function(player)
+	adminGodPlayers[player] = nil
+end)
 
 Players.PlayerAdded:Connect(guardBackpack)
 for _, player in ipairs(Players:GetPlayers()) do

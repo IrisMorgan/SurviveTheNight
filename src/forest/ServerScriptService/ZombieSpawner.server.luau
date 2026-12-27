@@ -1,14 +1,15 @@
 -- ZombieSpawner (Script)
 -- Location: Place "Forest" > ServerScriptService
 -- Features:
---   - Walker (Night 1+): 100 HP, 10.5 speed, 15 DMG
---   - Runner (Random Night 3-5+): 80 HP, 17.5 speed, 12 DMG
+--   - Walker (Night 1+): 100 HP, 10.5 speed, 10 DMG
+--   - Runner (Random Night 3-5+): 80 HP, 17.5 speed, 15 DMG
 --   - Brute  (Random Night 7-13+): 260 HP, 8.2 speed, 30 DMG, 1.42x scale
 --   - Night 50 Boss: FOREST STALKER LORD (2,500 HP, Boss HP Bar visible within 600 studs)
 --   - Night 100 Boss: NIGHTMARE ALPHA (5,500 HP, Boss HP Bar visible within 700 studs)
 --   - Gunshot sound aggro (100+ studs via ServerStorage.GunshotNoise) & Wood Fence smashing
 
 local CollectionService = game:GetService("CollectionService")
+local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
 local ServerStorage = game:GetService("ServerStorage")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -31,6 +32,7 @@ local function getOrCreateBindable(name)
 end
 local gunshotNoise = getOrCreateBindable("GunshotNoise")
 local hordeAlertEvent = getOrCreateBindable("HordeAlertEvent")
+local adminSpawnZombieEvent = getOrCreateBindable("AdminSpawnZombie")
 
 -- Randomized unlock nights per server run!
 local RUNNER_UNLOCK_NIGHT = math.random(3, 5)
@@ -48,7 +50,7 @@ local ZOMBIE_VARIANTS = {
 	Walker = {
 		hp = 100,
 		speed = 10.5,
-		damage = 15,
+		damage = 10,
 		range = 4.2,
 		cooldown = 1.0,
 		scale = 1.0,
@@ -60,7 +62,7 @@ local ZOMBIE_VARIANTS = {
 	Runner = {
 		hp = 80,
 		speed = 17.5,
-		damage = 12,
+		damage = 15,
 		range = 4.0,
 		cooldown = 0.7,
 		scale = 0.94,
@@ -462,6 +464,69 @@ local function styleZombie(zombie, variantName)
 	local head = zombie:FindFirstChild("Head")
 	if head and head:IsA("BasePart") then
 		attachHorrorFace(head, cfg.eyeColor, cfg.scale, variantName, cfg.isBoss)
+		-- Crisp overhead HP bar so players always see exact remaining zombie HP!
+		if humanoid and not cfg.isBoss then
+			local bb = Instance.new("BillboardGui")
+			bb.Name = "ZombieHPBar"
+			bb.Size = UDim2.fromOffset(112, 26)
+			bb.StudsOffset = Vector3.new(0, 2.35 * cfg.scale, 0)
+			bb.MaxDistance = 60
+			bb.AlwaysOnTop = false
+			bb.Parent = head
+
+			local bg = Instance.new("Frame")
+			bg.Size = UDim2.new(1, 0, 0, 14)
+			bg.Position = UDim2.fromOffset(0, 10)
+			bg.BackgroundColor3 = Color3.fromRGB(22, 14, 16)
+			bg.BorderSizePixel = 0
+			bg.Parent = bb
+			local crBg = Instance.new("UICorner")
+			crBg.CornerRadius = UDim.new(0, 5)
+			crBg.Parent = bg
+			local stBg = Instance.new("UIStroke")
+			stBg.Color = Color3.new(0, 0, 0)
+			stBg.Thickness = 2
+			stBg.Parent = bg
+
+			local fill = Instance.new("Frame")
+			fill.Name = "Fill"
+			fill.Size = UDim2.fromScale(1, 1)
+			fill.BackgroundColor3 = Color3.fromRGB(78, 224, 112)
+			fill.BorderSizePixel = 0
+			fill.Parent = bg
+			local crFill = Instance.new("UICorner")
+			crFill.CornerRadius = UDim.new(0, 4)
+			crFill.Parent = fill
+
+			local hpLbl = Instance.new("TextLabel")
+			hpLbl.Size = UDim2.fromScale(1, 1)
+			hpLbl.BackgroundTransparency = 1
+			hpLbl.Font = Enum.Font.FredokaOne
+			hpLbl.TextSize = 12
+			hpLbl.TextColor3 = Color3.new(1, 1, 1)
+			hpLbl.TextStrokeColor3 = Color3.new(0, 0, 0)
+			hpLbl.TextStrokeTransparency = 0.15
+			hpLbl.Text = ("%d / %d"):format(cfg.hp, cfg.hp)
+			hpLbl.ZIndex = 3
+			hpLbl.Parent = bg
+
+			local function refreshHpBar()
+				local cur = math.max(0, math.ceil(humanoid.Health))
+				local mx = math.max(1, math.ceil(humanoid.MaxHealth))
+				local frac = math.clamp(cur / mx, 0, 1)
+				fill.Size = UDim2.fromScale(frac, 1)
+				fill.BackgroundColor3 = (frac >= 0.5) and Color3.fromRGB(78, 224, 112)
+					or ((frac > 0.25) and Color3.fromRGB(250, 204, 42) or Color3.fromRGB(232, 54, 58))
+				hpLbl.Text = ("%d / %d"):format(cur, mx)
+				if cur <= 0 then
+					bb.Enabled = false
+				end
+			end
+			humanoid.HealthChanged:Connect(refreshHpBar)
+			humanoid.Died:Connect(function()
+				bb.Enabled = false
+			end)
+		end
 	end
 	attachHorrorBodyDetails(zombie, variantName, cfg)
 
@@ -514,40 +579,95 @@ local function findNearest(position, maxDistance)
 	return nearest
 end
 
-local function findNearbyStructure(position, maxDist)
-	local closest, closestDist = nil, maxDist
-	for _, struct in ipairs(CollectionService:GetTagged("PlayerStructure")) do
-		if struct.Parent then
-			local core = struct:IsA("Model") and (struct.PrimaryPart or struct:FindFirstChildWhichIsA("BasePart")) or struct
-			if core and core:IsA("BasePart") then
-				-- Quick broad-phase check (houses are 16x16, so radius ~12 + maxDist)
-				local centerDist = (core.Position - position).Magnitude
-				if centerDist <= maxDist + 14 then
-					local bestPartDist = centerDist
-					if struct:IsA("Model") then
-						for _, ch in ipairs(struct:GetChildren()) do
-							if ch:IsA("BasePart") and ch.CanCollide then
-								-- Distance to bounding box surface approximation
-								local rel = ch.CFrame:PointToObjectSpace(position)
-								local half = ch.Size * 0.5
-								local dx = math.max(0, math.abs(rel.X) - half.X)
-								local dy = math.max(0, math.abs(rel.Y) - half.Y)
-								local dz = math.max(0, math.abs(rel.Z) - half.Z)
-								local d = math.sqrt(dx * dx + dy * dy + dz * dz)
-								if d < bestPartDist then
-									bestPartDist = d
-								end
-							end
-						end
-					end
-					if bestPartDist < closestDist then
-						closest, closestDist = struct, bestPartDist
-					end
-				end
+-- Computes closest collidable surface point & distance on a PlayerStructure model
+local function getStructureSurfaceInfo(struct, fromPos)
+	local bestPt, bestDist = nil, math.huge
+	if not struct or not struct.Parent then
+		return nil, math.huge
+	end
+	for _, ch in ipairs(struct:GetDescendants()) do
+		if ch:IsA("BasePart") and ch.CanCollide and ch.Transparency < 0.95 then
+			local rel = ch.CFrame:PointToObjectSpace(fromPos)
+			local half = ch.Size * 0.5
+			local clamped = Vector3.new(
+				math.clamp(rel.X, -half.X, half.X),
+				math.clamp(rel.Y, -half.Y, half.Y),
+				math.clamp(rel.Z, -half.Z, half.Z)
+			)
+			local worldPt = ch.CFrame:PointToWorldSpace(clamped)
+			local d = (worldPt - fromPos).Magnitude
+			if d < bestDist then
+				bestDist = d
+				bestPt = worldPt
 			end
 		end
 	end
-	return closest
+	if not bestPt then
+		local core = struct:IsA("Model") and (struct.PrimaryPart or struct:FindFirstChildWhichIsA("BasePart", true)) or struct
+		if core and core:IsA("BasePart") then
+			bestPt = core.Position
+			bestDist = (bestPt - fromPos).Magnitude
+		end
+	end
+	return bestPt, bestDist
+end
+
+-- Resolves any hit BasePart inside PlayerStructures back to its tagged PlayerStructure model
+local function getPlayerStructureAncestor(part)
+	local curr = part
+	while curr and curr ~= workspace do
+		if CollectionService:HasTag(curr, "PlayerStructure") then
+			return curr
+		end
+		curr = curr.Parent
+	end
+	return nil
+end
+
+-- Checks if a PlayerStructure physically blocks the direct straight line between zombie & target
+local function findBlockingStructureOnRay(fromPos, toPos)
+	local structuresFolder = workspace:FindFirstChild("PlayerStructures")
+	if not structuresFolder or #structuresFolder:GetChildren() == 0 then
+		return nil, nil
+	end
+	local p1 = fromPos + Vector3.new(0, 1.5, 0)
+	local p2 = toPos + Vector3.new(0, 1.5, 0)
+	local delta = p2 - p1
+	if delta.Magnitude < 0.5 then
+		return nil, nil
+	end
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Include
+	rp.FilterDescendantsInstances = { structuresFolder }
+	local res = workspace:Raycast(p1, delta, rp)
+	if res and res.Instance and res.Instance.CanCollide then
+		local struct = getPlayerStructureAncestor(res.Instance)
+		if struct then
+			return struct, res.Position
+		end
+	end
+	return nil, nil
+end
+
+-- Uses Roblox PathfindingService to check if zombie can genuinely walk AROUND an obstacle to reach the player!
+local function computeBypassPath(fromPos, goalPos, agentScale)
+	local s = agentScale or 1.0
+	local path = PathfindingService:CreatePath({
+		AgentRadius = math.clamp(2.1 * s, 1.8, 5.0),
+		AgentHeight = math.clamp(5.0 * s, 4.5, 13.0),
+		AgentCanJump = false,
+		WaypointSpacing = 6,
+	})
+	local ok = pcall(function()
+		path:ComputeAsync(fromPos, goalPos)
+	end)
+	if ok and path.Status == Enum.PathStatus.Success then
+		local wps = path:GetWaypoints()
+		if #wps >= 2 then
+			return true, wps
+		end
+	end
+	return false, nil
 end
 
 local function findSpawnPoint(originPos, minD, maxD)
@@ -589,9 +709,40 @@ gunshotNoise.Event:Connect(function(shotPos, _shooter, radius)
 	end
 end)
 
+local ZOMBIE_SFX = {
+	Growls = {
+		"rbxassetid://121066883602737",
+		"rbxassetid://130156156621885",
+		"rbxassetid://129294628821291",
+	},
+	Attack = "rbxassetid://108790087307118",
+	StructHit = "rbxassetid://9120892235",
+	StructBreak = "rbxassetid://9120957469",
+	Deaths = {
+		"rbxassetid://9113636490",
+		"rbxassetid://9113636491",
+	},
+	BossRoar = "rbxassetid://9113980319",
+}
+
+local function playZombieSFX(parentPart, soundId, vol, pitch, maxDist)
+	if not parentPart or not parentPart.Parent then
+		return
+	end
+	local s = Instance.new("Sound")
+	s.SoundId = soundId
+	s.Volume = vol or 0.7
+	s.PlaybackSpeed = pitch or 1.0
+	s.RollOffMaxDistance = maxDist or 68
+	s.Parent = parentPart
+	s:Play()
+	game:GetService("Debris"):AddItem(s, 4.5)
+end
+
 local function runZombie(zombie, cfg)
 	local humanoid = zombie:FindFirstChildOfClass("Humanoid")
 	local root = zombie:FindFirstChild("HumanoidRootPart")
+	local head = zombie:FindFirstChild("Head") or root
 	if not humanoid or not root then
 		zombie:Destroy()
 		return
@@ -599,9 +750,16 @@ local function runZombie(zombie, cfg)
 
 	local state = { alertPos = nil, alertUntil = 0 }
 	zombieStates[zombie] = state
+	local voicePitch = cfg.isBoss and 0.68 or (cfg.name == "Brute" and 0.78 or (cfg.name == "Runner" and 1.18 or 1.0))
+
+	if cfg.isBoss then
+		playZombieSFX(head, ZOMBIE_SFX.BossRoar, 1.15, 0.85, 240)
+	end
 
 	humanoid.Died:Connect(function()
 		zombieStates[zombie] = nil
+		local deathId = ZOMBIE_SFX.Deaths[math.random(1, #ZOMBIE_SFX.Deaths)]
+		playZombieSFX(head, deathId, cfg.isBoss and 1.1 or 0.72, voicePitch * math.random(92, 106) / 100, cfg.isBoss and 180 or 72)
 		if cfg.isBoss then
 			noticeEvent:FireAllClients(("BOSS DEFEATED! %s has fallen!"):format(cfg.bossName or "Boss"))
 		end
@@ -614,50 +772,208 @@ local function runZombie(zombie, cfg)
 
 	local baseSpeed = cfg.speed
 	local lastAttack = 0
+	local nextGrowlTime = os.clock() + math.random(3, 9)
+	local structCooldown = math.max(1.25, (cfg.cooldown or 1.0) * 1.2)
+	local lockedStructure = nil
+	local nextUnlockCheck = 0
+	local bypassWaypoints = nil
+	local wpIdx = 2
+	local nextPathRecompute = 0
+	local lastStuckPos = root.Position
+	local stuckSeconds = 0
+	local isSwingingStructure = false
+
 	while zombie.Parent and humanoid.Health > 0 do
 		local now = os.clock()
 		local isAlerted = now < state.alertUntil
 		local isDay = phase.Value == "Day"
+
+		if now >= nextGrowlTime then
+			nextGrowlTime = now + (cfg.isBoss and math.random(7, 12) or math.random(6, 14))
+			if cfg.isBoss then
+				playZombieSFX(head, ZOMBIE_SFX.BossRoar, 0.95, math.random(78, 92) / 100, 180)
+			else
+				local gId = ZOMBIE_SFX.Growls[math.random(1, #ZOMBIE_SFX.Growls)]
+				playZombieSFX(head, gId, 0.48, voicePitch * math.random(90, 110) / 100, 62)
+			end
+		end
 
 		-- Bosses and alerted zombies always hunt at full speed
 		humanoid.WalkSpeed = (isDay and not isAlerted and not cfg.isBoss) and (baseSpeed * DAY_SPEED_MULTIPLIER) or baseSpeed
 
 		local sightRange = cfg.isBoss and (cfg.bossRange or 650) or ((isDay and not isAlerted) and DAY_SIGHT or NIGHT_SIGHT)
 		local target = findNearest(root.Position, sightRange)
-		if target then
-			local targetRoot = target.HumanoidRootPart
-			humanoid:MoveTo(targetRoot.Position)
-			local distToTarget = (targetRoot.Position - root.Position).Magnitude
-			if distToTarget <= cfg.range and now - lastAttack >= cfg.cooldown then
-				lastAttack = now
-				zombie:SetAttribute("LastAttackTime", workspace:GetServerTimeNow())
-				target.Humanoid:TakeDamage(cfg.damage)
-			elseif now - lastAttack >= cfg.cooldown then
-				local struct = findNearbyStructure(root.Position, cfg.range + 2.2)
-				if struct then
-					lastAttack = now
-					zombie:SetAttribute("LastAttackTime", workspace:GetServerTimeNow())
-					local shp = (struct:GetAttribute("Health") or 120) - cfg.damage
-					struct:SetAttribute("Health", shp)
-					if shp <= 0 then
-						struct:Destroy()
+		local goalPos = target and target.HumanoidRootPart.Position or (isAlerted and state.alertPos or nil)
+
+		-- Validate existing structure lock
+		if lockedStructure then
+			if (not lockedStructure.Parent) or ((lockedStructure:GetAttribute("Health") or 0) <= 0) then
+				lockedStructure = nil
+				stuckSeconds = 0
+			elseif not goalPos then
+				lockedStructure = nil
+			elseif now >= nextUnlockCheck then
+				nextUnlockCheck = now + 1.8
+				-- Release structure lock if target moved into clear open line-of-sight or opened a path around!
+				local blockerNow = findBlockingStructureOnRay(root.Position, goalPos)
+				if not blockerNow then
+					lockedStructure = nil
+					stuckSeconds = 0
+				else
+					local canGo, wps = computeBypassPath(root.Position, goalPos, cfg.scale)
+					if canGo and wps then
+						lockedStructure = nil
+						bypassWaypoints = wps
+						wpIdx = 2
+						stuckSeconds = 0
 					end
 				end
 			end
-		elseif isAlerted and state.alertPos then
-			humanoid:MoveTo(state.alertPos)
-			if (state.alertPos - root.Position).Magnitude <= 8 then
-				state.alertUntil = 0
-			elseif now - lastAttack >= cfg.cooldown then
-				local struct = findNearbyStructure(root.Position, cfg.range + 2.2)
-				if struct then
+		end
+
+		if lockedStructure then
+			-- LOCKED ONTO BLOCKING STRUCTURE: march up, stop & face it, play attack animation on cooldown!
+			local surfPt, surfDist = getStructureSurfaceInfo(lockedStructure, root.Position)
+			if not surfPt then
+				lockedStructure = nil
+			elseif surfDist <= cfg.range + 1.8 then
+				-- Stand ground, face structure, swing with full animation & real cooldown!
+				humanoid:MoveTo(root.Position)
+				local flatLook = Vector3.new(surfPt.X, root.Position.Y, surfPt.Z)
+				if (flatLook - root.Position).Magnitude > 0.25 then
+					root.CFrame = CFrame.lookAt(root.Position, flatLook)
+				end
+				if (not isSwingingStructure) and (now - lastAttack >= structCooldown) then
+					lastAttack = now
+					isSwingingStructure = true
+					local swingTarget = lockedStructure
+					zombie:SetAttribute("LastAttackTime", workspace:GetServerTimeNow())
+					-- Sync damage delivery with the peak impact frame of the zombie claw/club slash animation!
+					task.delay(0.20, function()
+						isSwingingStructure = false
+						if not zombie.Parent or humanoid.Health <= 0 then
+							return
+						end
+						if swingTarget and swingTarget.Parent then
+							local curHp = swingTarget:GetAttribute("Health")
+							if curHp and curHp > 0 then
+								local nextHp = curHp - cfg.damage
+								swingTarget:SetAttribute("Health", nextHp)
+								playZombieSFX(root, ZOMBIE_SFX.StructHit, 0.72, math.random(88, 108) / 100, 70)
+								if nextHp <= 0 then
+									playZombieSFX(root, ZOMBIE_SFX.StructBreak, 0.88, 0.95, 95)
+									swingTarget:Destroy()
+									if lockedStructure == swingTarget then
+										lockedStructure = nil
+									end
+								end
+							end
+						end
+					end)
+				end
+			else
+				humanoid:MoveTo(surfPt)
+			end
+		elseif target and goalPos then
+			local distToTarget = (goalPos - root.Position).Magnitude
+			if distToTarget <= cfg.range then
+				bypassWaypoints = nil
+				stuckSeconds = 0
+				humanoid:MoveTo(goalPos)
+				if now - lastAttack >= cfg.cooldown then
 					lastAttack = now
 					zombie:SetAttribute("LastAttackTime", workspace:GetServerTimeNow())
-					local shp = (struct:GetAttribute("Health") or 120) - cfg.damage
-					struct:SetAttribute("Health", shp)
-					if shp <= 0 then
-						struct:Destroy()
+					playZombieSFX(head, ZOMBIE_SFX.Attack, 0.72, voicePitch * math.random(92, 108) / 100, 58)
+					local targetPlr = Players:GetPlayerFromCharacter(target)
+					if not (targetPlr and targetPlr:GetAttribute("AdminGodMode") == true) then
+						target.Humanoid:TakeDamage(cfg.damage)
 					end
+				end
+			else
+				local blocker = findBlockingStructureOnRay(root.Position, goalPos)
+				if blocker then
+					-- A structure lies between us and the player! First try to PATH AROUND IT cleanly without damaging it!
+					if now >= nextPathRecompute or not bypassWaypoints then
+						nextPathRecompute = now + 1.15
+						local canBypass, wps = computeBypassPath(root.Position, goalPos, cfg.scale)
+						if canBypass and wps then
+							bypassWaypoints = wps
+							wpIdx = 2
+						else
+							-- No open way around! Lock onto this exact blocking structure!
+							bypassWaypoints = nil
+							lockedStructure = blocker
+							nextUnlockCheck = now + 2.2
+						end
+					end
+
+					if not lockedStructure and bypassWaypoints then
+						while wpIdx <= #bypassWaypoints and (bypassWaypoints[wpIdx].Position - root.Position).Magnitude <= 3.5 do
+							wpIdx += 1
+						end
+						local nextWp = bypassWaypoints[wpIdx]
+						if nextWp then
+							humanoid:MoveTo(nextWp.Position)
+						else
+							bypassWaypoints = nil
+							humanoid:MoveTo(goalPos)
+						end
+						-- Safety fallback: if physics still wedges zombie against the blocking structure, lock onto it
+						if (root.Position - lastStuckPos).Magnitude < 0.75 then
+							stuckSeconds += 0.25
+							if stuckSeconds >= 1.5 then
+								local _, sDist = getStructureSurfaceInfo(blocker, root.Position)
+								if sDist <= cfg.range + 4.0 then
+									lockedStructure = blocker
+									bypassWaypoints = nil
+									nextUnlockCheck = now + 2.2
+								end
+								stuckSeconds = 0
+							end
+						else
+							stuckSeconds = 0
+						end
+						lastStuckPos = root.Position
+					end
+				else
+					-- Direct clear path to player: walk straight without touching nearby structures!
+					bypassWaypoints = nil
+					stuckSeconds = 0
+					lastStuckPos = root.Position
+					humanoid:MoveTo(goalPos)
+				end
+			end
+		elseif isAlerted and state.alertPos then
+			local distAlert = (state.alertPos - root.Position).Magnitude
+			if distAlert <= 8 then
+				state.alertUntil = 0
+				bypassWaypoints = nil
+			else
+				local blocker = findBlockingStructureOnRay(root.Position, state.alertPos)
+				if blocker then
+					if now >= nextPathRecompute or not bypassWaypoints then
+						nextPathRecompute = now + 1.25
+						local canBypass, wps = computeBypassPath(root.Position, state.alertPos, cfg.scale)
+						if canBypass and wps then
+							bypassWaypoints = wps
+							wpIdx = 2
+						else
+							lockedStructure = blocker
+							bypassWaypoints = nil
+							nextUnlockCheck = now + 2.5
+						end
+					end
+					if not lockedStructure and bypassWaypoints and bypassWaypoints[wpIdx] then
+						if (bypassWaypoints[wpIdx].Position - root.Position).Magnitude <= 3.5 then
+							wpIdx += 1
+						end
+						if bypassWaypoints[wpIdx] then
+							humanoid:MoveTo(bypassWaypoints[wpIdx].Position)
+						end
+					end
+				else
+					bypassWaypoints = nil
+					humanoid:MoveTo(state.alertPos)
 				end
 			end
 		end
@@ -690,6 +1006,27 @@ local function spawnOneZombie(variantName, originPos, minD, maxD, alertTargetPos
 	end
 	return zombie
 end
+
+-- Owner-only Admin spawn hook (exact position spawn for fast testing!)
+adminSpawnZombieEvent.Event:Connect(function(variantName, exactPos, count)
+	if typeof(exactPos) ~= "Vector3" then
+		return
+	end
+	local vName = ZOMBIE_VARIANTS[variantName] and variantName or "Walker"
+	local n = math.clamp(tonumber(count) or 1, 1, 15)
+	for i = 1, n do
+		local ang = (i / n) * math.pi * 2
+		local off = (n > 1) and Vector3.new(math.cos(ang) * 5.5, 0, math.sin(ang) * 5.5) or Vector3.zero
+		local zombie = template:Clone()
+		local cfg = styleZombie(zombie, vName)
+		zombie:PivotTo(CFrame.new(exactPos + off + Vector3.new(0, 3.5, 0)))
+		zombie.Parent = zombieFolder
+		pcall(function()
+			zombie.HumanoidRootPart:SetNetworkOwner(nil)
+		end)
+		task.spawn(runZombie, zombie, cfg)
+	end
+end)
 
 -- Event horde surge for finale events (Helipad defense / Burn the Nest)
 hordeAlertEvent.Event:Connect(function(centerPos, count)
@@ -753,6 +1090,10 @@ local function spawnWave()
 end
 
 phase.Changed:Connect(function(value)
+	local readyVal = ReplicatedStorage:FindFirstChild("GameReady")
+	if readyVal and not readyVal.Value then
+		return
+	end
 	if value == "Night" then
 		task.spawn(spawnWave)
 	elseif value == "Dusk" then

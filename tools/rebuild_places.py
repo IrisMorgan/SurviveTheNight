@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Syncs all edited .luau scripts from src/lobby/ and src/forest/ back into
-places/SurviveTheNight_Lobby_v8.rbxlx and places/SurviveTheNight_Forest_v6.rbxlx.
+places/Lobby.rbxlx and places/Forest.rbxlx.
 Run from project root: python3 tools/rebuild_places.py
 """
 import xml.etree.ElementTree as ET
@@ -56,5 +56,5 @@ def sync_place(place_key: str, rbxlx_name: str):
     print(f"[OK] Synced {updated} scripts, {icon_synced} AmethystIconId & {lighting_fixed} Lighting.Technology=ShadowMap into {rbxlx.name}")
 
 if __name__ == "__main__":
-    sync_place("lobby", "SurviveTheNight_Lobby_v8.rbxlx")
-    sync_place("forest", "SurviveTheNight_Forest_v6.rbxlx")
+    sync_place("lobby", "Lobby.rbxlx")
+    sync_place("forest", "Forest.rbxlx")

@@ -6,7 +6,7 @@ A 1–6 player co-op forest survival game for Roblox with two connected Places: 
 - `AGENTS.md` — Project rules, PlaceIds, and roadmap automatically read by Antigravity.
 - `src/lobby/` — All Luau scripts for the Lobby place (`LobbyEconomyServer`, `PartyZoneServer`, `LobbyClient`).
 - `src/forest/` — All Luau scripts for the Forest place (`ForestGenerator`, `DayNightCycle`, `ZombieSpawner`, `Resources`, `Revive`, `WeaponsAndCrafting`, `Endings`, `GameClient`, `DownedClient`).
-- `places/` — Ready-to-open Roblox Studio files (`SurviveTheNight_Lobby_v8.rbxlx`, `SurviveTheNight_Forest_v6.rbxlx`).
+- `places/` — Ready-to-open Roblox Studio files (`Lobby.rbxlx`, `Forest.rbxlx`).
 - `assets/Amethyst_Icon.png` — Transparent cartoon Amethyst currency icon.
 - `tools/rebuild_places.py` — Injects edited `.luau` files from `src/` back into `places/*.rbxlx`.
 - `lobby.project.json` & `default.project.json` — Rojo sync configs.

@@ -180,6 +180,7 @@ local function runCountdown(zone, sessionId)
 	options.ShouldReserveServer = true
 	options:SetTeleportData({
 		maxPlayers = zone.maxPlayers,
+		partySize = #zone.members,
 		classes = classTable,
 		classLevels = levelTable,
 		hunterWeapons = hunterWeaponTable,

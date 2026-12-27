@@ -496,6 +496,10 @@ local function setFlashlightToolState(tool, enabled)
 	if spot and spot:IsA("SpotLight") then
 		spot.Enabled = isOn
 	end
+	local spill = tool:FindFirstChild("FlashlightSpill", true)
+	if spill and spill:IsA("PointLight") then
+		spill.Enabled = isOn
+	end
 	local lens = tool:FindFirstChild("Lens")
 	if lens and lens:IsA("BasePart") then
 		lens.Material = isOn and Enum.Material.Neon or Enum.Material.Glass

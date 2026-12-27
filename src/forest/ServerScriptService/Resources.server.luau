@@ -196,27 +196,58 @@ local function findStackedTool(player, attrName, attrVal)
 	return nil
 end
 
+local MAX_RESOURCE_STACK = 100
+
+local function findAllStackedTools(player, attrName, attrVal)
+	local list = {}
+	local char = player.Character
+	local held = char and char:FindFirstChildOfClass("Tool")
+	if held and held:GetAttribute(attrName) == attrVal then
+		table.insert(list, held)
+	end
+	local bag = player:FindFirstChildOfClass("Backpack")
+	if bag then
+		for _, t in ipairs(bag:GetChildren()) do
+			if t:IsA("Tool") and t:GetAttribute(attrName) == attrVal then
+				table.insert(list, t)
+			end
+		end
+	end
+	table.sort(list, function(a, b)
+		return (a:GetAttribute("StackIndex") or 999) < (b:GetAttribute("StackIndex") or 999)
+	end)
+	return list
+end
+
 local function syncBerryTool(player)
 	if not player.Parent then
 		return
 	end
-	local stats = player:FindFirstChild("leaderstats")
+	local stats = player:FindFirstChild("ResourceBag")
 	local berries = stats and stats:FindFirstChild("Berries")
-	local count = berries and berries.Value or 0
-	local existing = findStackedTool(player, "FoodId", "Berries")
-	if count > 0 then
-		if existing then
-			existing.Name = ("Berries (x%d)"):format(count)
-			existing:SetAttribute("Quantity", count)
-			existing.ToolTip = ("Berries x%d (+%d Hunger)"):format(count, BERRY_HUNGER_RESTORE)
-		else
-			local bag = player:FindFirstChildOfClass("Backpack")
-			if bag then
-				createBerryTool(count).Parent = bag
-			end
+	local total = math.max(0, math.floor(berries and berries.Value or 0))
+	local existing = findAllStackedTools(player, "FoodId", "Berries")
+	local needed = (total > 0) and math.ceil(total / MAX_RESOURCE_STACK) or 0
+	local bag = player:FindFirstChildOfClass("Backpack")
+
+	for i = 1, needed do
+		local stackAmt = math.min(MAX_RESOURCE_STACK, total - (i - 1) * MAX_RESOURCE_STACK)
+		local tool = existing[i]
+		if tool then
+			tool.Name = ("Berries (x%d)"):format(stackAmt)
+			tool:SetAttribute("Quantity", stackAmt)
+			tool:SetAttribute("StackIndex", i)
+			tool.ToolTip = ("Berries x%d (+%d Hunger)"):format(stackAmt, BERRY_HUNGER_RESTORE)
+		elseif bag then
+			local nt = createBerryTool(stackAmt)
+			nt:SetAttribute("StackIndex", i)
+			nt.Parent = bag
 		end
-	elseif existing then
-		existing:Destroy()
+	end
+	for i = needed + 1, #existing do
+		if existing[i] and existing[i].Parent then
+			existing[i]:Destroy()
+		end
 	end
 end
 
@@ -224,23 +255,31 @@ local function syncMaterialTool(player, matName)
 	if not player.Parent then
 		return
 	end
-	local stats = player:FindFirstChild("leaderstats")
+	local stats = player:FindFirstChild("ResourceBag")
 	local stat = stats and stats:FindFirstChild(matName)
-	local count = stat and stat.Value or 0
-	local existing = findStackedTool(player, "MaterialId", matName)
-	if count > 0 then
-		if existing then
-			existing.Name = ("%s (x%d)"):format(matName, count)
-			existing:SetAttribute("Quantity", count)
-			existing.ToolTip = ("%s x%d (Crafting Material)"):format(matName, count)
-		else
-			local bag = player:FindFirstChildOfClass("Backpack")
-			if bag then
-				createMaterialTool(matName, count).Parent = bag
-			end
+	local total = math.max(0, math.floor(stat and stat.Value or 0))
+	local existing = findAllStackedTools(player, "MaterialId", matName)
+	local needed = (total > 0) and math.ceil(total / MAX_RESOURCE_STACK) or 0
+	local bag = player:FindFirstChildOfClass("Backpack")
+
+	for i = 1, needed do
+		local stackAmt = math.min(MAX_RESOURCE_STACK, total - (i - 1) * MAX_RESOURCE_STACK)
+		local tool = existing[i]
+		if tool then
+			tool.Name = ("%s (x%d)"):format(matName, stackAmt)
+			tool:SetAttribute("Quantity", stackAmt)
+			tool:SetAttribute("StackIndex", i)
+			tool.ToolTip = ("%s x%d (Crafting Material)"):format(matName, stackAmt)
+		elseif bag then
+			local nt = createMaterialTool(matName, stackAmt)
+			nt:SetAttribute("StackIndex", i)
+			nt.Parent = bag
 		end
-	elseif existing then
-		existing:Destroy()
+	end
+	for i = needed + 1, #existing do
+		if existing[i] and existing[i].Parent then
+			existing[i]:Destroy()
+		end
 	end
 end
 
@@ -251,25 +290,39 @@ local function syncAllHotbarResources(player)
 	syncMaterialTool(player, "Scrap")
 end
 
-local function setupLeaderstats(player)
-	if not player:FindFirstChild("leaderstats") then
-		local leaderstats = Instance.new("Folder")
-		leaderstats.Name = "leaderstats"
-		leaderstats.Parent = player
+local function playResourceSFX(parentPart, soundId, vol, pitch)
+	if not parentPart or not parentPart.Parent then
+		return
+	end
+	local s = Instance.new("Sound")
+	s.SoundId = soundId
+	s.Volume = vol or 0.55
+	s.PlaybackSpeed = pitch or 1.0
+	s.RollOffMaxDistance = 42
+	s.Parent = parentPart
+	s:Play()
+	game:GetService("Debris"):AddItem(s, 2.5)
+end
+
+local function setupResourceBag(player)
+	if not player:FindFirstChild("ResourceBag") then
+		local bag = Instance.new("Folder")
+		bag.Name = "ResourceBag"
+		bag.Parent = player
 		for _, statName in ipairs(STATS) do
 			local value = Instance.new("IntValue")
 			value.Name = statName
 			value.Value = 0
-			value.Parent = leaderstats
+			value.Parent = bag
 		end
-		local bVal = leaderstats:FindFirstChild("Berries")
+		local bVal = bag:FindFirstChild("Berries")
 		if bVal then
 			bVal.Changed:Connect(function()
 				syncBerryTool(player)
 			end)
 		end
 		for _, matName in ipairs({ "Wood", "Stone", "Scrap" }) do
-			local mVal = leaderstats:FindFirstChild(matName)
+			local mVal = bag:FindFirstChild(matName)
 			if mVal then
 				mVal.Changed:Connect(function()
 					syncMaterialTool(player, matName)
@@ -284,7 +337,7 @@ local function setupLeaderstats(player)
 				waited += 0.1
 			end
 			if player.Parent and player:GetAttribute("EquippedClass") == "Survivor" then
-				local b = leaderstats:FindFirstChild("Berries")
+				local b = bag:FindFirstChild("Berries")
 				if b then
 					b.Value += 2
 				end
@@ -310,12 +363,12 @@ local function setupLeaderstats(player)
 	end
 end
 
-Players.PlayerAdded:Connect(setupLeaderstats)
+Players.PlayerAdded:Connect(setupResourceBag)
 Players.PlayerRemoving:Connect(function(player)
 	lastEatTime[player] = nil
 end)
 for _, p in ipairs(Players:GetPlayers()) do
-	task.spawn(setupLeaderstats, p)
+	task.spawn(setupResourceBag, p)
 end
 
 -- Periodic Hunger drain (when Hunger <= 20%, movement/sprint speed drops by 20% on client)
@@ -346,7 +399,7 @@ eatBerryEvent.OnServerEvent:Connect(function(player)
 	if now - (lastEatTime[player] or 0) < EAT_COOLDOWN then
 		return
 	end
-	local stats = player:FindFirstChild("leaderstats")
+	local stats = player:FindFirstChild("ResourceBag")
 	local berries = stats and stats:FindFirstChild("Berries")
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -371,6 +424,7 @@ eatBerryEvent.OnServerEvent:Connect(function(player)
 	local restore = held:GetAttribute("HungerRestore") or BERRY_HUNGER_RESTORE
 	local newHunger = math.min(maxHunger, curHunger + restore)
 	player:SetAttribute("Hunger", newHunger)
+	playResourceSFX(char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"), "rbxassetid://9113660936", 0.55, 1.15)
 	noticeEvent:FireClient(player, ("Ate Berries (+%d Hunger)"):format(restore))
 end)
 
@@ -421,11 +475,15 @@ local function setupSimplePickup(object, info)
 	prompt.Parent = part
 
 	prompt.Triggered:Connect(function(player)
-		local stats = player:FindFirstChild("leaderstats")
+		local stats = player:FindFirstChild("ResourceBag")
 		local stat = stats and stats:FindFirstChild(info.stat)
 		if stat then
 			local amt = math.random(info.minAmount or 1, info.maxAmount or 1)
 			stat.Value += amt
+			local pRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+			local sId = (info.stat == "Wood") and "rbxassetid://9120808574"
+				or ((info.stat == "Stone") and "rbxassetid://9118627392" or "rbxassetid://9116652038")
+			playResourceSFX(pRoot, sId, 0.36, 1.42)
 			noticeEvent:FireClient(player, ("+%d %s"):format(amt, info.stat))
 		end
 		local origParent = object.Parent
@@ -484,11 +542,13 @@ local function setupBerryBush(bush)
 		prompt.Enabled = false
 
 		local amount = math.random(1, 3)
-		local stats = player:FindFirstChild("leaderstats")
+		local stats = player:FindFirstChild("ResourceBag")
 		local stat = stats and stats:FindFirstChild("Berries")
 		if stat then
 			stat.Value += amount
 		end
+		local pRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+		playResourceSFX(pRoot, "rbxassetid://9113836270", 0.35, 1.38)
 		noticeEvent:FireClient(player, ("+%d %s"):format(amount, amount == 1 and "Berry" or "Berries"))
 
 		-- Hide berry dots during cooldown
